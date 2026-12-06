@@ -216,7 +216,7 @@
     position: relative;
     z-index: 2;
     flex: none;
-    width: calc(var(--tp, 0) * 116px);
+    width: calc(var(--tp, 0) * 150px);
     height: 34px;
     overflow: hidden;
 }
@@ -225,7 +225,7 @@
     display: flex;
     align-items: center;
     gap: 1px;
-    width: 116px;
+    width: 150px;
     height: 34px;
     opacity: var(--tp, 0);
     transform: translateX(calc((1 - var(--tp, 0)) * 18px));
@@ -713,19 +713,116 @@
 @media (hover: hover) { #reply-vault-fab:hover { opacity: 1; } }
 
 /* ===== 扩展设置抽屉 ===== */
-#reply-vault-settings .rv-settings h4 { margin: 12px 0 4px; }
-#reply-vault-settings .rv-settings label { display: block; margin: 4px 0; }
-#reply-vault-settings .rv-settings .checkbox_label { display: flex; }
-#reply-vault-settings .rv-num { width: 5em; display: inline-block; }
-#reply-vault-settings .rv-sel { width: auto; display: inline-block; }
-#reply-vault-settings .rv-tpl-row { display: flex; gap: 4px; align-items: center; margin-top: 6px; }
-#reply-vault-settings .rv-tpl-row select { flex: 1; }
-#reply-vault-settings .rv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
-#reply-vault-settings .rv-pool { border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 6px; padding: 6px; margin: 6px 0; }
-#reply-vault-settings .rv-pool-head { display: flex; gap: 6px; align-items: center; }
-#reply-vault-settings .rv-pool-name { flex: 1; }
+#reply-vault-settings .rv-settings > .flex-container { margin-bottom: 4px; }
 @media (max-width: 1000px) {
     #reply-vault-settings input,
     #reply-vault-settings select,
     #reply-vault-settings textarea { font-size: 16px; }
 }
+
+/* ===== 面板内设置页（借用同一份表单） ===== */
+#reply-vault-panel .rv-settings-view { display: none; }
+#reply-vault-panel.rv-settings-mode .rv-settings-view {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+#reply-vault-panel.rv-settings-mode .rv-info,
+#reply-vault-panel.rv-settings-mode .rv-reveal-wrap,
+#reply-vault-panel.rv-settings-mode .rv-fontbox,
+#reply-vault-panel.rv-settings-mode .rv-stage,
+#reply-vault-panel.rv-settings-mode .rv-pager { display: none !important; }
+
+#reply-vault-panel .rv-sv-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 14px 8px;
+}
+#reply-vault-panel .rv-sv-title { font-size: 13.5px; font-weight: 700; letter-spacing: 0.04em; }
+#reply-vault-panel .rv-sv-note { flex: 1; min-width: 0; font-size: 11.5px; color: var(--rv-em); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#reply-vault-panel .rv-sv-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding: 0 14px 16px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line-hi) transparent;
+}
+
+/* ===== 共享设置表单：分页标签 + 分节 ===== */
+.rv-form .rv-tabs {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    gap: 6px;
+    padding: 6px 0 8px;
+    background: var(--SmartThemeBlurTintColor, rgba(23, 23, 23, 0.95));
+}
+.rv-form .rv-tab {
+    flex: 1;
+    min-height: 32px;
+    margin: 0;
+    padding: 3px 6px;
+    border-radius: 3px;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--SmartThemeEmColor, #999);
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #ddd) 26%, transparent);
+    cursor: pointer;
+    white-space: nowrap;
+    -webkit-tap-highlight-color: transparent;
+}
+.rv-form .rv-tab.is-on {
+    color: var(--SmartThemeQuoteColor, #e18a24);
+    border-color: var(--SmartThemeQuoteColor, #e18a24);
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #e18a24) 14%, transparent);
+    font-weight: 700;
+}
+.rv-form .rv-sec { display: none; }
+.rv-form .rv-sec.is-on { display: block; }
+.rv-form h4 { margin: 8px 0 6px; }
+.rv-form label { display: block; margin: 6px 0; }
+.rv-form .checkbox_label { display: flex; align-items: center; gap: 6px; }
+.rv-form .rv-sec-sub {
+    margin: 12px 0 4px;
+    padding-left: 7px;
+    border-left: 2px solid var(--SmartThemeQuoteColor, #e18a24);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--SmartThemeBodyColor, #ddd);
+}
+.rv-form textarea { width: 100%; resize: vertical; }
+.rv-form .rv-num { width: 5em; display: inline-block; }
+.rv-form .rv-sel { width: auto; display: inline-block; }
+.rv-form .rv-tpl-row { display: flex; gap: 4px; align-items: center; margin-top: 6px; }
+.rv-form .rv-tpl-row select { flex: 1; }
+.rv-form .rv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+.rv-form .rv-pool { border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #ddd) 20%, transparent); border-radius: 4px; padding: 6px; margin: 6px 0; }
+.rv-form .rv-pool-head { display: flex; gap: 6px; align-items: center; }
+.rv-form .rv-pool-name { flex: 1; }
+/* 面板里：表单控件跟随面板配色，16px 防 iOS 放大 */
+#reply-vault-panel .rv-form { color: var(--rv-ink); }
+#reply-vault-panel .rv-form .rv-tabs { background: var(--rv-bg); }
+#reply-vault-panel .rv-form input[type="text"],
+#reply-vault-panel .rv-form input[type="number"],
+#reply-vault-panel .rv-form select,
+#reply-vault-panel .rv-form textarea {
+    font-size: 16px;
+    color: var(--rv-ink);
+    background: var(--rv-soft);
+    border: 1px solid var(--rv-line-hi);
+    border-radius: 3px;
+}
+#reply-vault-panel .rv-form .menu_button {
+    background: transparent;
+    border: 1px solid var(--rv-line-hi);
+    color: var(--rv-ink);
+}
+#reply-vault-panel .rv-form input[type="checkbox"] { accent-color: var(--rv-acc); }

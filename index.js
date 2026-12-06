@@ -665,6 +665,7 @@ const ICON = {
     del: svg(16.5, '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>', 'stroke-width="1.9"'),
     prev: svg(16, '<path d="M15 6l-6 6 6 6"/>', 'stroke-width="2.2"'),
     next: svg(16, '<path d="M9 6l6 6-6 6"/>', 'stroke-width="2.2"'),
+    gear: svg(18, '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 'stroke-width="1.8"'),
     box: svg(16, '<path d="M4 7h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M3 4h18v3H3z"/><path d="M10 12h4"/>', 'stroke-width="2"'),
 };
 
@@ -700,6 +701,7 @@ function buildPanel() {
             <button type="button" class="rv-hd-edge" title="点击或左滑展开工具" aria-label="展开工具"></button>
             <div class="rv-hd-tools">
                 <div class="rv-hd-tools-in">
+                    <button type="button" class="rv-sq rv-gear" title="设置：话术、词池、覆盖参数" aria-label="设置">${ICON.gear}</button>
                     <button type="button" class="rv-sq rv-font-btn" title="字号与行距" aria-label="字号与行距">${ICON.font}</button>
                     <button type="button" class="rv-sq rv-save-now" title="存当前回复" aria-label="存当前回复">${ICON.save}</button>
                     <button type="button" class="rv-sq rv-clear" title="清空未钉住条目" aria-label="清空未钉住条目">${ICON.broom}</button>
@@ -727,6 +729,14 @@ function buildPanel() {
         <span class="rv-info-txt"></span>${ICON.chevron}
     </button>
     <div class="rv-reveal-wrap"><div class="rv-reveal"></div></div>
+
+    <div class="rv-settings-view">
+        <div class="rv-sv-head">
+            <span class="rv-sv-title">设置</span>
+            <span class="rv-sv-note">改完自动保存，下一次生成生效；再点 ⚙ 返回</span>
+        </div>
+        <div class="rv-sv-body"></div>
+    </div>
 
     <div class="rv-stage">
         <button type="button" class="rv-meta-pill" aria-expanded="false">
@@ -796,6 +806,7 @@ function buildPanel() {
         curId = null;
         renderList();
     });
+    q('.rv-gear').addEventListener('click', () => setSettingsView(!panel.classList.contains('rv-settings-mode')));
     q('.rv-font-btn').addEventListener('click', (e) => {
         const on = e.currentTarget.classList.toggle('is-on');
         q('.rv-fontbox').classList.toggle('rv-hidden', !on);
@@ -856,6 +867,7 @@ function bindTray(panel) {
         hdPill._bt = setTimeout(() => hdPill.classList.remove('anim-once'), 1000);
     };
     const setTray = (open) => {
+        if (!open && panel.classList.contains('rv-settings-mode')) open = true; // 设置页里齿轮是唯一出口，工具条不收
         const changed = trayOpen !== open;
         trayOpen = open;
         hdPill.classList.add('is-snap');
@@ -867,6 +879,7 @@ function bindTray(panel) {
             panel.querySelector('.rv-font-btn').classList.remove('is-on');
         }
     };
+    panel._setTray = setTray;
     panel.querySelector('.rv-hd-edge').addEventListener('click', () => setTray(true));
 
     let tg = null;
@@ -887,7 +900,7 @@ function bindTray(panel) {
         tg.vx = (e.clientX - tg.lx) / Math.max(1, now - tg.lt);
         tg.lx = e.clientX;
         tg.lt = now;
-        const p = Math.max(0, Math.min(1.08, tg.sp - dx / 116));
+        const p = Math.max(0, Math.min(1.08, tg.sp - dx / 150));
         hdPill.style.setProperty('--tp', p.toFixed(3));
     });
     const end = (e) => {
@@ -1157,18 +1170,21 @@ function makeDraggable(panel, handle) {
     handle.addEventListener('pointerdown', (e) => {
         if (e.button || e.target.closest('.rv-hd-pill, button, input')) return;
         e.preventDefault();
-        start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel) };
+        start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel), moved: false };
         try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic / stale pointer */ }
     });
     handle.addEventListener('pointermove', (e) => {
         if (!start) return;
         e.preventDefault();
+        if (Math.abs(e.clientX - start.x) + Math.abs(e.clientY - start.y) > 6) start.moved = true;
+        if (!start.moved) return;
         applyGeometry(panel, { ...start.g, left: start.g.left + e.clientX - start.x, top: start.g.top + e.clientY - start.y });
     });
     const end = () => {
         if (!start) return;
+        const moved = start.moved;
         start = null;
-        setUiState({ geometry: currentGeometry(panel) });
+        if (moved) setUiState({ geometry: currentGeometry(panel) });
     };
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
@@ -1339,6 +1355,33 @@ function updateGenUI() {
     panel.querySelector('.rv-live').classList.toggle('rv-hidden', !gen);
 }
 
+/** Shows the settings page inside the panel by borrowing the shared form; puts it back on close. */
+function setSettingsView(open, tab) {
+    buildPanel();
+    buildSettings();
+    const panel = document.getElementById(PANEL_ID);
+    const body = panel.querySelector('.rv-sv-body');
+    if (open) {
+        if (drawerOpen) setDrawerOpen(false, false);
+        body.appendChild(settingsForm);
+        syncSettingsForm();
+        if (tab) settingsForm._setTab(tab);
+        body.scrollTop = 0;
+    } else if (settingsForm.parentElement === body) {
+        const home = document.querySelector('#reply-vault-settings .rv-form-home');
+        if (home) home.appendChild(settingsForm);
+        else settingsForm.remove();
+    }
+    panel.classList.toggle('rv-settings-mode', open);
+    if (open) panel._setTray?.(true);
+    panel.querySelector('.rv-gear').classList.toggle('is-on', open);
+    if (!open) {
+        syncToggles();
+        renderList();
+        renderInfo();
+    }
+}
+
 function setMinimized(min) {
     buildPanel();
     const panel = document.getElementById(PANEL_ID);
@@ -1347,6 +1390,7 @@ function setMinimized(min) {
         const g = panel.classList.contains('rv-closed') ? (uiState().geometry ?? defaultGeometry()) : currentGeometry(panel);
         pill.style.left = `${Math.max(EDGE, g.left)}px`;
         pill.style.top = `${Math.max(8, g.top)}px`;
+        if (panel.classList.contains('rv-settings-mode')) setSettingsView(false);
         panel.classList.add('rv-closed');
     }
     pill.classList.toggle('open', min);
@@ -1369,6 +1413,7 @@ function togglePanel(force) {
         syncToggles();
     } else {
         setDrawerOpen(false, false);
+        if (panel.classList.contains('rv-settings-mode')) setSettingsView(false);
     }
     updateFab();
 }
@@ -1413,27 +1458,29 @@ function setPath(obj, path, value) {
     target[last] = value;
 }
 
-function buildSettings() {
-    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-    if (!host || document.getElementById('reply-vault-settings')) return;
-    const wrap = el('div');
-    wrap.id = 'reply-vault-settings';
-    wrap.innerHTML = `
-    <div class="inline-drawer">
-        <div class="inline-drawer-toggle inline-drawer-header">
-            <b>回复储存库 Reply Vault</b>
-            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-        </div>
-        <div class="inline-drawer-content rv-settings">
-            <div class="flex-container">
-                <div class="menu_button rv-open">打开储存库</div>
-            </div>
+const FORM_ID = 'reply-vault-form';
+let settingsForm = null; // may be detached from the document when the theme has no drawer host
 
+function buildSettings() {
+    if (settingsForm) return;
+    // One form instance: lives in ST's extension drawer (if the host exists) and is
+    // borrowed by the vault panel's ⚙ settings page. Works even if a theme hides the drawer.
+    const form = el('div', 'rv-form');
+    form.id = FORM_ID;
+    settingsForm = form;
+    form.innerHTML = `
+        <div class="rv-tabs" role="tablist">
+            <button type="button" class="rv-tab" data-tab="general">通用</button>
+            <button type="button" class="rv-tab" data-tab="anti">防重</button>
+            <button type="button" class="rv-tab" data-tab="dice">🎲走向</button>
+            <button type="button" class="rv-tab" data-tab="override">⚡覆盖</button>
+        </div>
+
+        <section class="rv-sec" data-sec="general">
             <h4>储存库</h4>
             <label class="checkbox_label"><input type="checkbox" data-rv="autoStore"> swipe / 重roll 时自动储存</label>
             <label class="checkbox_label"><input type="checkbox" data-rv="showFab"> 显示悬浮按钮</label>
             <label>每个聊天最多保留（未钉住）<input type="number" class="text_pole rv-num" data-rv="maxPerChat" min="1" max="500"> 条</label>
-
             <h4>注入位置（防重 + 灵感卡共用）</h4>
             <label>深度 <select class="text_pole rv-sel" data-rv="inject.depth" data-type="number">
                 <option value="0">0（最后一条消息之后）</option><option value="1">1</option><option value="2">2</option>
@@ -1441,12 +1488,15 @@ function buildSettings() {
             <label>角色 <select class="text_pole rv-sel" data-rv="inject.role">
                 <option value="system">system</option><option value="user">user</option>
             </select></label>
+        </section>
 
+        <section class="rv-sec" data-sec="anti">
             <h4>防重复注入（仅 swipe / 重roll）</h4>
             <label class="checkbox_label"><input type="checkbox" data-rv="anti.enabled"> 启用</label>
             <label>最多注入 <input type="number" class="text_pole rv-num" data-rv="anti.maxItems" min="1" max="10"> 条，每条最多 <input type="number" class="text_pole rv-num" data-rv="anti.maxChars" min="50" max="2000"> 字</label>
             <label>摘要提取正则（第 1 个捕获组；匹配不到就用去标签后的正文开头）
                 <input type="text" class="text_pole" data-rv="anti.regex"></label>
+            <div class="rv-sec-sub">话术模板（{摘要} = 旧回复摘要列表）</div>
             <div class="rv-tpl-row">
                 <select class="text_pole rv-tpl-select"></select>
                 <div class="menu_button rv-tpl-add" title="新建模板">＋</div>
@@ -1454,22 +1504,27 @@ function buildSettings() {
                 <div class="menu_button rv-tpl-reset" title="恢复默认模板">↺</div>
             </div>
             <input type="text" class="text_pole rv-tpl-name" placeholder="模板名">
-            <textarea class="text_pole rv-tpl-text" rows="7" placeholder="用 {摘要} 表示旧回复摘要列表"></textarea>
+            <textarea class="text_pole rv-tpl-text" rows="9" placeholder="用 {摘要} 表示旧回复摘要列表"></textarea>
+        </section>
 
+        <section class="rv-sec" data-sec="dice">
             <h4>灵感卡骰子</h4>
             <label class="checkbox_label"><input type="checkbox" data-rv="dice.enabled"> 启用</label>
             <label class="checkbox_label"><input type="checkbox" data-rv="dice.everyTurn"> 普通发送也触发（默认仅 swipe / 重roll）</label>
             <label class="checkbox_label"><input type="checkbox" data-rv="dice.secret"> 保密模式（抽到什么先不显示）</label>
             <label>触发概率 <input type="number" class="text_pole rv-num" data-rv="dice.prob" min="0" max="100"> %，每次发 <input type="number" class="text_pole rv-num" data-rv="dice.cards" min="1" max="5"> 张（每组最多 1 张）</label>
             <label>最近 <input type="number" class="text_pole rv-num" data-rv="dice.noRepeat" min="0" max="10"> 次抽过的不再抽</label>
-            <label>灵感卡模板（{灵感卡} = 卡片列表）
-                <textarea class="text_pole" rows="4" data-rv="dice.template"></textarea></label>
+            <div class="rv-sec-sub">话术模板（{灵感卡} = 抽到的卡片列表）</div>
+            <textarea class="text_pole" rows="6" data-rv="dice.template"></textarea>
+            <div class="rv-sec-sub">词池（一行一个；文风写成「作者｜风格特征」）</div>
             <div class="rv-pools"></div>
             <div class="flex-container">
                 <div class="menu_button rv-pool-add">＋ 新词池</div>
                 <div class="menu_button rv-pool-reset">↺ 恢复默认词池</div>
             </div>
+        </section>
 
+        <section class="rv-sec" data-sec="override">
             <h4>划卡单次覆盖（仅 swipe / 重roll 这一次请求，不写盘）</h4>
             <label class="checkbox_label"><input type="checkbox" data-rv="override.enabled"> 启用</label>
             <div class="rv-grid">
@@ -1480,9 +1535,42 @@ function buildSettings() {
             </div>
             <label>附加字段（YAML，自定义 OpenAI 兼容来源会合并进「附加参数」发给中转站）
                 <textarea class="text_pole" rows="3" data-rv="override.yaml"></textarea></label>
-        </div>
-    </div>`;
-    host.appendChild(wrap);
+        </section>`;
+
+    // tabs
+    const setTab = (tab) => {
+        for (const t of form.querySelectorAll('.rv-tab')) t.classList.toggle('is-on', t.dataset.tab === tab);
+        for (const sec of form.querySelectorAll('.rv-sec')) sec.classList.toggle('is-on', sec.dataset.sec === tab);
+        setUiState({ settingsTab: tab });
+    };
+    form.querySelector('.rv-tabs').addEventListener('click', (e) => {
+        const t = e.target.closest('.rv-tab');
+        if (t) setTab(t.dataset.tab);
+    });
+    form._setTab = setTab;
+    setTab(uiState().settingsTab || 'general');
+
+    // ST extension drawer (if this UI has one)
+    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (host) {
+        const drawerWrap = el('div');
+        drawerWrap.id = 'reply-vault-settings';
+        drawerWrap.innerHTML = `
+        <div class="inline-drawer">
+            <div class="inline-drawer-toggle inline-drawer-header">
+                <b>回复储存库 Reply Vault</b>
+                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+            </div>
+            <div class="inline-drawer-content rv-settings">
+                <div class="flex-container"><div class="menu_button rv-open">打开储存库</div></div>
+                <div class="rv-form-home"></div>
+            </div>
+        </div>`;
+        drawerWrap.querySelector('.rv-form-home').appendChild(form);
+        drawerWrap.querySelector('.rv-open').addEventListener('click', () => togglePanel(true));
+        host.appendChild(drawerWrap);
+    }
+    const wrap = form;
 
     // generic bindings
     for (const input of wrap.querySelectorAll('[data-rv]')) {
@@ -1499,8 +1587,6 @@ function buildSettings() {
             syncToggles();
         });
     }
-
-    wrap.querySelector('.rv-open').addEventListener('click', () => togglePanel(true));
 
     // templates
     const tplSel = wrap.querySelector('.rv-tpl-select');
@@ -1563,7 +1649,7 @@ function buildSettings() {
 }
 
 function renderPools() {
-    const box = document.querySelector('#reply-vault-settings .rv-pools');
+    const box = settingsForm?.querySelector('.rv-pools');
     if (!box) return;
     box.replaceChildren();
     const pools = settings().dice.pools;
@@ -1596,7 +1682,7 @@ function renderPools() {
 }
 
 function syncSettingsForm() {
-    const wrap = document.getElementById('reply-vault-settings');
+    const wrap = settingsForm;
     if (!wrap) return;
     const s = settings();
     for (const input of wrap.querySelectorAll('[data-rv]')) {
@@ -1625,8 +1711,12 @@ function registerCommand() {
         SlashCommandParser.addCommandObject(SlashCommand.fromProps({
             name: 'replyvault',
             aliases: ['rv'],
-            helpString: '打开/关闭 回复储存库 窗口。',
-            callback: () => { togglePanel(); return ''; },
+            helpString: '打开/关闭 回复储存库 窗口。/rv settings 直接打开设置页。',
+            callback: (_args, value) => {
+                if (String(value ?? '').trim() === 'settings') { togglePanel(true); setSettingsView(true); }
+                else togglePanel();
+                return '';
+            },
         }));
     } catch (e) {
         console.warn(`[${MODULE}] could not register slash command`, e);
