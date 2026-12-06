@@ -49,9 +49,10 @@
     overscroll-behavior: contain;
 }
 
+/* 勾选框排除：酒馆用 inset box-shadow 画勾，清掉就看不到是否选中 */
 #reply-vault-panel,
-#reply-vault-panel *,
-#reply-vault-panel *::before,
+#reply-vault-panel *:not(input[type="checkbox"]),
+#reply-vault-panel *:not(input[type="checkbox"])::before,
 #reply-vault-panel *::after {
     box-shadow: none !important;
     text-shadow: none !important;
@@ -825,4 +826,8 @@
     border: 1px solid var(--rv-line-hi);
     color: var(--rv-ink);
 }
-#reply-vault-panel .rv-form input[type="checkbox"] { accent-color: var(--rv-acc); }
+#reply-vault-panel .rv-form input[type="checkbox"] { accent-color: var(--rv-acc); flex: none; }
+/* 勾的颜色：主题没给勾色时用面板强调色兜底 */
+#reply-vault-panel .rv-form input[type="checkbox"]::before {
+    box-shadow: inset 1em 1em var(--SmartThemeCheckboxTickColor, var(--rv-acc));
+}

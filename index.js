@@ -867,7 +867,6 @@ function bindTray(panel) {
         hdPill._bt = setTimeout(() => hdPill.classList.remove('anim-once'), 1000);
     };
     const setTray = (open) => {
-        if (!open && panel.classList.contains('rv-settings-mode')) open = true; // 设置页里齿轮是唯一出口，工具条不收
         const changed = trayOpen !== open;
         trayOpen = open;
         hdPill.classList.add('is-snap');
@@ -879,7 +878,6 @@ function bindTray(panel) {
             panel.querySelector('.rv-font-btn').classList.remove('is-on');
         }
     };
-    panel._setTray = setTray;
     panel.querySelector('.rv-hd-edge').addEventListener('click', () => setTray(true));
 
     let tg = null;
@@ -1170,21 +1168,18 @@ function makeDraggable(panel, handle) {
     handle.addEventListener('pointerdown', (e) => {
         if (e.button || e.target.closest('.rv-hd-pill, button, input')) return;
         e.preventDefault();
-        start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel), moved: false };
+        start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel) };
         try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic / stale pointer */ }
     });
     handle.addEventListener('pointermove', (e) => {
         if (!start) return;
         e.preventDefault();
-        if (Math.abs(e.clientX - start.x) + Math.abs(e.clientY - start.y) > 6) start.moved = true;
-        if (!start.moved) return;
         applyGeometry(panel, { ...start.g, left: start.g.left + e.clientX - start.x, top: start.g.top + e.clientY - start.y });
     });
     const end = () => {
         if (!start) return;
-        const moved = start.moved;
         start = null;
-        if (moved) setUiState({ geometry: currentGeometry(panel) });
+        setUiState({ geometry: currentGeometry(panel) });
     };
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
@@ -1373,7 +1368,6 @@ function setSettingsView(open, tab) {
         else settingsForm.remove();
     }
     panel.classList.toggle('rv-settings-mode', open);
-    if (open) panel._setTray?.(true);
     panel.querySelector('.rv-gear').classList.toggle('is-on', open);
     if (!open) {
         syncToggles();
