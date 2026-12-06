@@ -689,7 +689,7 @@ function buildPanel() {
     panel.innerHTML = `
     <div class="rv-header">
         <span class="rv-grip"></span>
-        <div class="rv-title-wrap" title="点一下进入设置">
+        <div class="rv-title-wrap">
             <span class="rv-title">回复储存库</span>
             <span class="rv-count">· 0</span>
         </div>
@@ -733,8 +733,7 @@ function buildPanel() {
     <div class="rv-settings-view">
         <div class="rv-sv-head">
             <span class="rv-sv-title">设置</span>
-            <span class="rv-sv-note">改完自动保存，下一次生成生效</span>
-            <button type="button" class="rv-sv-done">完成</button>
+            <span class="rv-sv-note">改完自动保存，下一次生成生效；再点 ⚙ 返回</span>
         </div>
         <div class="rv-sv-body"></div>
     </div>
@@ -808,7 +807,6 @@ function buildPanel() {
         renderList();
     });
     q('.rv-gear').addEventListener('click', () => setSettingsView(!panel.classList.contains('rv-settings-mode')));
-    q('.rv-sv-done').addEventListener('click', () => setSettingsView(false));
     q('.rv-font-btn').addEventListener('click', (e) => {
         const on = e.currentTarget.classList.toggle('is-on');
         q('.rv-fontbox').classList.toggle('rv-hidden', !on);
@@ -869,6 +867,7 @@ function bindTray(panel) {
         hdPill._bt = setTimeout(() => hdPill.classList.remove('anim-once'), 1000);
     };
     const setTray = (open) => {
+        if (!open && panel.classList.contains('rv-settings-mode')) open = true; // 设置页里齿轮是唯一出口，工具条不收
         const changed = trayOpen !== open;
         trayOpen = open;
         hdPill.classList.add('is-snap');
@@ -880,6 +879,7 @@ function bindTray(panel) {
             panel.querySelector('.rv-font-btn').classList.remove('is-on');
         }
     };
+    panel._setTray = setTray;
     panel.querySelector('.rv-hd-edge').addEventListener('click', () => setTray(true));
 
     let tg = null;
@@ -1170,7 +1170,7 @@ function makeDraggable(panel, handle) {
     handle.addEventListener('pointerdown', (e) => {
         if (e.button || e.target.closest('.rv-hd-pill, button, input')) return;
         e.preventDefault();
-        start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel), moved: false, title: !!e.target.closest('.rv-title-wrap') };
+        start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel), moved: false };
         try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic / stale pointer */ }
     });
     handle.addEventListener('pointermove', (e) => {
@@ -1180,14 +1180,11 @@ function makeDraggable(panel, handle) {
         if (!start.moved) return;
         applyGeometry(panel, { ...start.g, left: start.g.left + e.clientX - start.x, top: start.g.top + e.clientY - start.y });
     });
-    const end = (e) => {
+    const end = () => {
         if (!start) return;
-        const tap = !start.moved && start.title && e.type === 'pointerup';
         const moved = start.moved;
         start = null;
         if (moved) setUiState({ geometry: currentGeometry(panel) });
-        // 点标题（不拖动）= 进出设置页
-        if (tap) setSettingsView(!panel.classList.contains('rv-settings-mode'));
     };
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
@@ -1376,6 +1373,7 @@ function setSettingsView(open, tab) {
         else settingsForm.remove();
     }
     panel.classList.toggle('rv-settings-mode', open);
+    if (open) panel._setTray?.(true);
     panel.querySelector('.rv-gear').classList.toggle('is-on', open);
     if (!open) {
         syncToggles();
