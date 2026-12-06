@@ -572,6 +572,9 @@
     white-space: pre-wrap;
 }
 #reply-vault-panel .rv-reader p { margin: 0 0 0.7em; }
+/* 酒馆把对白包在 <q> 里，并只在 .mes 内去掉浏览器自动加的引号；面板不在 .mes 里，需要自己去掉，否则引号会重复 */
+#reply-vault-panel q::before,
+#reply-vault-panel q::after { content: none; }
 #reply-vault-panel .rv-reader-veil { position: absolute; inset: 0; z-index: 8; background: transparent; pointer-events: none; }
 #reply-vault-panel .rv-reader-wrap.is-dimmed .rv-reader-veil { pointer-events: auto; cursor: pointer; }
 #reply-vault-panel .rv-stale-tip {
