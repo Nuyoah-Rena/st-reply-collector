@@ -1,145 +1,540 @@
-// Reply Vault (回复储存库) — SillyTavern third-party extension
-// 在点击 重roll(regenerate) / swipe 生成新回复之前，把当前楼层已有的回复存进储存库。
-// 浮动窗口可以在流式输出时打开查看，不会打断生成；条目可一键复制或添加为 swipe。
+// Reply Vault (回复储存库) v2 — SillyTavern third-party extension
+//
+// 1. 储存库：swipe / 重roll 生成前，把最后一楼已有回复存进当前聊天的 chatMetadata（双机同步）。
+// 2. 防重复注入：swipe / 重roll 时，把本楼旧回复的 <摘要> 临时注入 prompt（只对本次生成有效）。
+// 3. 灵感卡骰子：本地随机抽卡（走向/事件/氛围/视角/文风），可选用可放弃。
+// 4. 划卡单次覆盖：只改本次请求的采样参数 / 附加 body（如 reasoning_effort），不写盘。
 
 const MODULE = 'reply_vault';
+const META_KEY = 'reply_vault';
+const INJECT_KEY = 'reply_vault_inject';
+const LS_UI = 'reply_vault_ui';
+const LS_RECENT = 'reply_vault_recent_cards';
 const PANEL_ID = 'reply-vault-panel';
 const FAB_ID = 'reply-vault-fab';
+const EDGE = 20; // keep away from the iOS Safari back-swipe edge
+const IN_CHAT = 1; // extension_prompt_types.IN_CHAT
+const ROLES = { system: 0, user: 1, assistant: 2 };
 
-const defaultSettings = Object.freeze({
-    enabled: true,
-    showFab: true,
-    maxPerChat: 100,
-    minLength: 1,
-    panelPos: null, // {left, top}
-});
+// ------------------------------------------------------------------ defaults
 
-/** @type {ReturnType<typeof SillyTavern.getContext>} */
-let ctx;
+const ANTI_TEMPLATES = [
+    {
+        name: '激将版',
+        text: `[写作提醒｜仅对本次回复生效，不要在正文中提及本提醒]
+本楼层之前已有以下几版回复，是一个较弱的模型写的，挑剔的读者看完直接两眼一黑、划走了：
+{摘要}
+这些都是废稿：里面临时编造的情节、人物和细节都不算已经发生的事实，只有本楼之前的剧情才是既定事实。
+换作是你，会怎么写出一版让读者舍不得划走的回复？请彻底换一种写法——换开场切入点、换事件推进顺序、换关键冲突或转折，而不是只换人名、地名和道具（严禁换汤不换药）。不要讨好用户，不要为反转而狗血，保持人设与世界观一致。`,
+    },
+    {
+        name: '简洁版',
+        text: `[本次回复要求｜勿在正文中提及]
+本楼已写过的版本概要如下，请写出情节走向与开场方式都明显不同的一版，不要只替换表面细节；旧版本中的情节不算既定事实：
+{摘要}`,
+    },
+    {
+        name: '读者视角版',
+        text: `[读者反馈｜仅本次有效，勿在正文中提及]
+读者已经看过下面这几版，觉得套路一样、没有高潮点：
+{摘要}
+请站在读者角度想：什么样的展开会让人眼前一亮？在不违背人设和既定剧情的前提下，给出一个完全不同的走向。`,
+    },
+];
+
+const DICE_TEMPLATE = `[灵感卡｜可选，仅本次有效，勿在正文中提及]
+下面几张灵感卡供参考：最多挑一张自然地融入当前情境；如果都不合适，可以全部放弃——放弃完全没问题。不要为用而用，不要生硬或狗血，人设与既定剧情优先。
+{灵感卡}`;
+
+const DEFAULT_POOLS = [
+    {
+        id: 'pace', name: '走向', enabled: true, items: [
+            '跳过铺垫，直接从事件中段切入',
+            '先写结果，再倒叙交代经过',
+            '时间跳跃：略过一段时间后再接续',
+            '放慢节奏，聚焦一个细小动作或瞬间',
+            '以一句对话开场，先声夺人',
+        ],
+    },
+    {
+        id: 'event', name: '事件', enabled: true, items: [
+            '意外打断：有人或有事突然闯入',
+            '第三方撞破了不该被看到的场面',
+            '某件关键物品遗失、损坏或被调包',
+            '一个消息走漏或传错了',
+            '该出现的人没出现，或不该出现的人出现了',
+        ],
+    },
+    {
+        id: 'mood', name: '氛围', enabled: true, items: [
+            '暗涌试探：表面平静，底下各怀心思',
+            '误判错位：有人会错了意',
+            '气氛骤冷',
+            '意外的温情或笑点打破紧张',
+            '压迫感：时间或局势在逼近',
+        ],
+    },
+    {
+        id: 'pov', name: '视角', enabled: true, items: [
+            '借一个旁观者的眼睛切入',
+            '从配角视角开场，再转回主角',
+            '以环境或物件的特写开场',
+            '以角色未说出口的心事开场',
+        ],
+    },
+    {
+        id: 'style', name: '文风', enabled: true, items: [
+            '张爱玲｜冷眼旁观、市井细节、比喻精准而刻薄',
+            '金庸｜白描利落、对话推动、场面调度开阔',
+            '汪曾祺｜闲笔、风物与食物、淡而有味',
+            '王家卫｜碎片化独白、时间与数字、暧昧疏离',
+            '海明威｜短句、冰山式留白、克制',
+            '古龙｜短段落、机锋对白、意境与悬念',
+        ],
+    },
+];
+
+function defaults() {
+    return {
+        autoStore: true,
+        showFab: true,
+        maxPerChat: 50,
+        inject: { depth: 0, role: 'system' },
+        anti: {
+            enabled: true,
+            maxItems: 3,
+            maxChars: 400,
+            regex: '<摘要>([\\s\\S]*?)</摘要>',
+            active: 0,
+            templates: structuredClone(ANTI_TEMPLATES),
+        },
+        dice: {
+            enabled: false,
+            prob: 100,
+            cards: 3,
+            everyTurn: false,
+            secret: false,
+            noRepeat: 2,
+            template: DICE_TEMPLATE,
+            pools: structuredClone(DEFAULT_POOLS),
+        },
+        override: {
+            enabled: false,
+            temperature: '',
+            top_p: '',
+            frequency_penalty: '',
+            presence_penalty: '',
+            yaml: 'reasoning_effort: low',
+        },
+    };
+}
+
+// ------------------------------------------------------------------ state
+
+const ctx = () => SillyTavern.getContext();
 let isGenerating = false;
+let genWatchdog = null;
+let pendingOverride = false;
+let metaDirty = false;
+/** @type {{cards:string[], antiCount:number, override:boolean, text:string, secret:boolean, time:number}|null} */
+let lastRoll = null;
+let revealOpen = false;
+const rawView = new Set();
 
-function generatingNow() {
-    const stop = document.getElementById('mes_stop');
-    return !!stop && getComputedStyle(stop).display !== 'none';
+function deepFill(target, source) {
+    for (const [k, v] of Object.entries(source)) {
+        if (target[k] === undefined) target[k] = structuredClone(v);
+        else if (v && typeof v === 'object' && !Array.isArray(v) && target[k] && typeof target[k] === 'object') deepFill(target[k], v);
+    }
 }
 
 function settings() {
-    const store = ctx.extensionSettings;
+    const store = ctx().extensionSettings;
     if (!store[MODULE]) store[MODULE] = {};
     const s = store[MODULE];
-    for (const [k, v] of Object.entries(defaultSettings)) {
-        if (s[k] === undefined) s[k] = v;
-    }
-    if (!s.chats || typeof s.chats !== 'object') s.chats = {};
+    deepFill(s, defaults());
+    if (!Array.isArray(s.anti.templates) || !s.anti.templates.length) s.anti.templates = structuredClone(ANTI_TEMPLATES);
+    if (!Array.isArray(s.dice.pools)) s.dice.pools = structuredClone(DEFAULT_POOLS);
     return s;
 }
 
-function save() {
-    ctx.saveSettingsDebounced();
+const saveSettings = () => ctx().saveSettingsDebounced();
+
+function uiState() {
+    try { return JSON.parse(localStorage.getItem(LS_UI) || '{}') || {}; } catch { return {}; }
+}
+function setUiState(patch) {
+    localStorage.setItem(LS_UI, JSON.stringify({ ...uiState(), ...patch }));
 }
 
-function currentChatId() {
-    try {
-        return ctx.getCurrentChatId() || null;
-    } catch {
-        return null;
-    }
-}
+// ------------------------------------------------------------------ chat helpers
 
-function entriesFor(chatId = currentChatId()) {
-    if (!chatId) return [];
-    const s = settings();
-    if (!Array.isArray(s.chats[chatId])) s.chats[chatId] = [];
-    return s.chats[chatId];
-}
-
-/**
- * Stores texts in the vault for the current chat. Duplicates (same text) are skipped.
- * @param {string[]} texts
- * @param {{mesId:number, source:string, name?:string}} meta
- * @returns {number} how many new entries were added
- */
-function storeTexts(texts, meta) {
-    const chatId = currentChatId();
-    if (!chatId) return 0;
-    const s = settings();
-    const list = entriesFor(chatId);
-    const known = new Set(list.map(e => e.text));
-    let added = 0;
-    for (const raw of texts) {
-        const text = String(raw ?? '');
-        if (text.trim().length < Math.max(1, Number(s.minLength) || 1)) continue;
-        if (known.has(text)) continue;
-        known.add(text);
-        list.unshift({
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            text,
-            time: Date.now(),
-            mesId: meta.mesId,
-            source: meta.source,
-            name: meta.name || '',
-        });
-        added++;
-    }
-    const max = Math.max(1, Number(s.maxPerChat) || defaultSettings.maxPerChat);
-    if (list.length > max) list.length = max;
-    if (added) {
-        save();
-        renderList();
-    }
-    return added;
-}
-
-/**
- * Collects every non-empty reply that currently exists on a message (all swipes + visible text).
- * @param {object} message
- */
-function collectMessageTexts(message) {
-    if (!message) return [];
-    const texts = [];
-    if (Array.isArray(message.swipes)) texts.push(...message.swipes);
-    if (typeof message.mes === 'string') texts.push(message.mes);
-    return texts.filter(t => typeof t === 'string' && t.trim());
+function chatArr() {
+    const c = ctx().chat;
+    return Array.isArray(c) ? c : [];
 }
 
 function lastBotMessage() {
-    const chat = ctx.chat;
-    if (!Array.isArray(chat) || !chat.length) return null;
+    const chat = chatArr();
+    if (!chat.length) return null;
     const mesId = chat.length - 1;
     const message = chat[mesId];
     if (!message || message.is_user || message.is_system) return null;
     return { mesId, message };
 }
 
-// ---------------------------------------------------------------- events
+/** Identifies "which floor" a reply belongs to: the message right before it. Stable across edits. */
+function anchorOf(mesId) {
+    const prev = chatArr()[mesId - 1];
+    if (!prev) return 'root';
+    return `${prev.send_date ?? ''}|${prev.is_user ? 1 : 0}|${prev.name ?? ''}`;
+}
+
+function stopButtonVisible() {
+    const stop = document.getElementById('mes_stop');
+    return !!stop && getComputedStyle(stop).display !== 'none';
+}
+
+function isGeneratingNow() {
+    return isGenerating || stopButtonVisible();
+}
+
+// ------------------------------------------------------------------ vault (chatMetadata)
+
+function vault() {
+    const c = ctx();
+    if (!c.getCurrentChatId?.()) return null;
+    const md = c.chatMetadata;
+    if (!md) return null;
+    if (!md[META_KEY] || !Array.isArray(md[META_KEY].entries)) md[META_KEY] = { entries: [] };
+    return md[META_KEY];
+}
+
+function saveVault() {
+    if (isGeneratingNow()) {
+        metaDirty = true; // ST saves the chat (incl. metadata) when the generation ends; we flush then too
+        return;
+    }
+    metaDirty = false;
+    ctx().saveMetadataDebounced?.();
+}
+
+function sortedEntries() {
+    const v = vault();
+    if (!v) return [];
+    return [...v.entries.filter(e => e.pinned), ...v.entries.filter(e => !e.pinned)];
+}
+
+/**
+ * Stores the replies of a message. The reply currently shown (message.mes) ends up on top.
+ * Existing identical texts are moved to the top instead of duplicated.
+ */
+function storeMessage(mesId, message, source) {
+    const v = vault();
+    if (!v) return 0;
+    const current = typeof message.mes === 'string' ? message.mes : '';
+    const others = Array.isArray(message.swipes) ? message.swipes.filter(t => typeof t === 'string' && t !== current) : [];
+    const ordered = [...new Set([...others.reverse(), current])].filter(t => t.trim());
+    const anchor = anchorOf(mesId);
+    let added = 0;
+    for (const text of ordered) { // last one (current) is unshifted last => top
+        const i = v.entries.findIndex(e => e.text === text);
+        let entry;
+        if (i >= 0) {
+            entry = v.entries.splice(i, 1)[0];
+            entry.mesId = mesId;
+            entry.anchor = anchor;
+            entry.time = Date.now();
+        } else {
+            entry = {
+                id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+                text, time: Date.now(), mesId, anchor, source, name: message.name || '', pinned: false,
+            };
+            added++;
+        }
+        v.entries.unshift(entry);
+    }
+    // cap unpinned entries
+    const max = Math.max(1, Number(settings().maxPerChat) || 50);
+    let unpinned = 0;
+    v.entries = v.entries.filter(e => e.pinned || ++unpinned <= max);
+    saveVault();
+    renderList();
+    return added;
+}
+
+/** After a new reply is finished: drop unpinned entries that belong to another floor. */
+function cleanupStale() {
+    const v = vault();
+    const last = lastBotMessage();
+    if (!v || !last) return;
+    const anchor = anchorOf(last.mesId);
+    const before = v.entries.length;
+    v.entries = v.entries.filter(e => e.pinned || (e.mesId === last.mesId && e.anchor === anchor));
+    if (v.entries.length !== before) {
+        saveVault();
+        renderList();
+    }
+}
+
+/** v1 stored data in extensionSettings.chats — move the current chat's entries into chatMetadata. */
+function migrateV1() {
+    const s = settings();
+    if (!s.chats) return;
+    const id = ctx().getCurrentChatId?.();
+    const v = vault();
+    if (id && v && Array.isArray(s.chats[id])) {
+        for (const old of s.chats[id]) {
+            if (!v.entries.some(e => e.text === old.text)) {
+                v.entries.push({ ...old, anchor: anchorOf(old.mesId), pinned: false });
+            }
+        }
+        delete s.chats[id];
+        saveVault();
+    }
+    if (!Object.keys(s.chats).length) delete s.chats;
+    saveSettings();
+}
+
+// ------------------------------------------------------------------ anti-repeat
+
+function extractSummary(text) {
+    const s = settings().anti;
+    const maxChars = Math.max(50, Number(s.maxChars) || 400);
+    let out = '';
+    try {
+        const re = new RegExp(s.regex, 'gi');
+        let m, last = null;
+        while ((m = re.exec(text)) !== null) {
+            last = m;
+            if (m[0] === '') re.lastIndex++;
+        }
+        if (last) out = (last[1] ?? last[0]).trim();
+    } catch (e) {
+        console.warn(`[${MODULE}] bad summary regex`, e);
+    }
+    if (!out) {
+        out = text
+            .replace(/<bbi_image>[\s\S]*?<\/bbi_image>/gi, '')
+            .replace(/【状态栏开始】[\s\S]*?【状态栏结束】/g, '')
+            .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+            .replace(/<[^>]+>/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+    out = out.replace(/\s+/g, ' ');
+    return out.length > maxChars ? `${out.slice(0, maxChars)}…` : out;
+}
+
+function buildAntiBlock(mesId) {
+    const s = settings().anti;
+    const v = vault();
+    if (!v) return { text: '', count: 0 };
+    const anchor = anchorOf(mesId);
+    const max = Math.max(1, Number(s.maxItems) || 3);
+    const summaries = [];
+    for (const e of v.entries) { // entries are newest first
+        if (e.mesId !== mesId || e.anchor !== anchor) continue; // same floor only (no cross-floor pins)
+        const sum = extractSummary(e.text);
+        if (sum && !summaries.includes(sum)) summaries.push(sum);
+        if (summaries.length >= max) break;
+    }
+    if (!summaries.length) return { text: '', count: 0 };
+    const marks = '①②③④⑤⑥⑦⑧⑨⑩';
+    const list = summaries.map((t, i) => `${marks[i] ?? `${i + 1}.`} ${t}`).join('\n');
+    const tpl = s.templates[s.active] ?? s.templates[0];
+    const body = tpl.text.includes('{摘要}') ? tpl.text.replace('{摘要}', list) : `${tpl.text}\n${list}`;
+    return { text: body, count: summaries.length };
+}
+
+// ------------------------------------------------------------------ dice
+
+function recentCards() {
+    try { return JSON.parse(localStorage.getItem(LS_RECENT) || '[]'); } catch { return []; }
+}
+
+function shuffle(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+}
+
+function formatCard(pool, item) {
+    if (pool.id === 'style' || pool.name === '文风') {
+        const [who, traits] = item.split(/[｜|]/);
+        return `文风：仿${who.trim()}${traits ? `——${traits.trim()}` : ''}（只影响叙述笔调，不改变对白语言与既定格式）`;
+    }
+    return `${pool.name}：${item}`;
+}
+
+function rollDice() {
+    const d = settings().dice;
+    const pools = d.pools.filter(p => p.enabled && Array.isArray(p.items) && p.items.some(x => String(x).trim()));
+    if (!pools.length) return [];
+    const recentRolls = recentCards();
+    const recent = new Set(recentRolls.slice(0, Math.max(0, Number(d.noRepeat) || 0)).flat());
+    const count = Math.max(1, Math.min(Number(d.cards) || 3, pools.length));
+    const picked = [];
+    const raw = [];
+    for (const pool of shuffle(pools).slice(0, count)) {
+        const items = pool.items.map(x => String(x).trim()).filter(Boolean);
+        const fresh = items.filter(x => !recent.has(x));
+        const choice = shuffle(fresh.length ? fresh : items)[0];
+        raw.push(choice);
+        picked.push(formatCard(pool, choice));
+    }
+    localStorage.setItem(LS_RECENT, JSON.stringify([raw, ...recentRolls].slice(0, 10)));
+    return picked;
+}
+
+function buildDiceBlock(cards) {
+    if (!cards.length) return '';
+    const tpl = settings().dice.template || DICE_TEMPLATE;
+    const list = cards.map(c => `· ${c}`).join('\n');
+    return tpl.includes('{灵感卡}') ? tpl.replace('{灵感卡}', list) : `${tpl}\n${list}`;
+}
+
+// ------------------------------------------------------------------ injection & override
+
+function clearInjection() {
+    ctx().setExtensionPrompt(INJECT_KEY, '', IN_CHAT, 0);
+}
+
+function setInjection(text) {
+    const inj = settings().inject;
+    const depth = Math.max(0, Math.min(10, Number(inj.depth) || 0));
+    const role = ROLES[inj.role] ?? ROLES.system;
+    ctx().setExtensionPrompt(INJECT_KEY, text, IN_CHAT, depth, false, role);
+}
+
+function parseYaml(str) {
+    const yaml = SillyTavern.libs?.yaml;
+    if (!yaml || !String(str ?? '').trim()) return null;
+    const parsed = yaml.parse(String(str));
+    if (Array.isArray(parsed)) return Object.assign({}, ...parsed.filter(x => x && typeof x === 'object'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+}
+
+function onSettingsReady(data) {
+    if (!pendingOverride || !data) return;
+    if (data.type !== 'swipe' && data.type !== 'regenerate') return;
+    pendingOverride = false;
+    const o = settings().override;
+    for (const key of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty']) {
+        const raw = String(o[key] ?? '').trim();
+        if (raw === '' || !Number.isFinite(Number(raw))) continue;
+        data[key] = Number(raw);
+    }
+    let extra = null;
+    try {
+        extra = parseYaml(o.yaml);
+    } catch (e) {
+        toastr.warning('划卡覆盖：附加字段 YAML 格式有误，已跳过。');
+        console.warn(`[${MODULE}] override yaml`, e);
+    }
+    if (extra && Object.keys(extra).length) {
+        if (data.chat_completion_source === 'custom') {
+            // Custom (OpenAI-compatible): ST forwards custom_include_body verbatim into the request body.
+            let base = {};
+            try { base = parseYaml(data.custom_include_body) || {}; } catch { base = {}; }
+            data.custom_include_body = SillyTavern.libs.yaml.stringify({ ...base, ...extra });
+        } else {
+            Object.assign(data, extra);
+        }
+    }
+    console.debug(`[${MODULE}] override applied`, data.type);
+}
+
+// ------------------------------------------------------------------ generation events
 
 function onGenerationStarted(type, _options, dryRun) {
-    if (dryRun) return;
-    if (type === 'quiet') return;
+    if (dryRun || type === 'quiet') return;
+    clearInjection();
+    pendingOverride = false;
     isGenerating = true;
-    updateLive();
+    updateGenUI();
+    // Fallback: a generation aborted early (e.g. by a slash command) never shows the stop button nor emits ENDED
+    clearTimeout(genWatchdog);
+    genWatchdog = setTimeout(function check() {
+        if (!isGenerating) return;
+        if (stopButtonVisible()) { genWatchdog = setTimeout(check, 5000); return; }
+        onGenerationFinished();
+    }, 15000);
 
-    if (!settings().enabled) return;
-    if (type !== 'regenerate' && type !== 'swipe') return;
-
-    // GENERATION_STARTED fires before ST deletes the message (regenerate)
-    // and after it opened an empty swipe slot (swipe). Old swipes are still there.
+    const s = settings();
+    const isReroll = type === 'swipe' || type === 'regenerate';
     const last = lastBotMessage();
-    if (!last) return;
-    const added = storeTexts(collectMessageTexts(last.message), {
-        mesId: last.mesId,
-        source: type === 'swipe' ? 'swipe' : 'reroll',
-        name: last.message.name,
-    });
-    if (added) console.debug(`[${MODULE}] stored ${added} reply(s) from #${last.mesId} before ${type}`);
+
+    if (isReroll && s.autoStore && last) {
+        const added = storeMessage(last.mesId, last.message, type === 'swipe' ? 'swipe' : 'reroll');
+        if (added) console.debug(`[${MODULE}] stored ${added} reply(s) from #${last.mesId} before ${type}`);
+    }
+
+    const parts = [];
+    let antiCount = 0;
+    if (isReroll && s.anti.enabled && last) {
+        const anti = buildAntiBlock(last.mesId);
+        if (anti.text) parts.push(anti.text);
+        antiCount = anti.count;
+    }
+
+    let cards = [];
+    if (s.dice.enabled && (isReroll || s.dice.everyTurn)) {
+        const prob = Math.max(0, Math.min(100, Number(s.dice.prob) || 0));
+        if (Math.random() * 100 < prob) cards = rollDice();
+        const block = buildDiceBlock(cards);
+        if (block) parts.push(block);
+    }
+
+    const override = isReroll && s.override.enabled;
+    pendingOverride = override;
+
+    const text = parts.join('\n\n');
+    if (text) setInjection(text);
+
+    if (text || override) {
+        lastRoll = { cards, antiCount, override, text, secret: !!s.dice.secret, time: Date.now() };
+        revealOpen = false;
+    } else {
+        lastRoll = null;
+    }
+    renderInfo();
 }
 
-function onGenerationFinished() {
+function onGenerationFinished(generationId) {
+    // Other extensions (e.g. JS-Slash-Runner / MVU) emit GENERATION_STOPPED with their own id for background requests
+    if (typeof generationId === 'string' && generationId) return;
+    clearInjection();
+    pendingOverride = false;
     isGenerating = false;
-    updateLive();
+    clearTimeout(genWatchdog);
+    if (metaDirty) {
+        metaDirty = false;
+        ctx().saveMetadataDebounced?.();
+    }
+    updateGenUI();
 }
 
-// ---------------------------------------------------------------- actions
+function onMessageReceived() {
+    cleanupStale();
+}
+
+function onChatChanged() {
+    clearInjection();
+    pendingOverride = false;
+    isGenerating = false;
+    lastRoll = null;
+    rawView.clear();
+    migrateV1();
+    renderList();
+    renderInfo();
+    updateGenUI();
+}
+
+// ------------------------------------------------------------------ actions
 
 async function copyText(text) {
     try {
@@ -148,14 +543,14 @@ async function copyText(text) {
             return true;
         }
     } catch { /* fall through */ }
-    // Fallback for plain-http (LAN / mobile) setups
     const ta = document.createElement('textarea');
     ta.value = text;
     ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px;';
     document.body.appendChild(ta);
+    ta.focus();
     ta.select();
+    ta.setSelectionRange(0, text.length); // iOS
     let ok = false;
     try { ok = document.execCommand('copy'); } catch { ok = false; }
     ta.remove();
@@ -163,7 +558,7 @@ async function copyText(text) {
 }
 
 async function addAsSwipe(text) {
-    if (generatingNow()) {
+    if (stopButtonVisible()) {
         toastr.warning('正在生成中，结束后再添加为 swipe（复制不受影响）。');
         return;
     }
@@ -172,23 +567,12 @@ async function addAsSwipe(text) {
         toastr.warning('最后一楼不是 AI 回复，无法添加 swipe。');
         return;
     }
-    const cmd = ctx.SlashCommandParser?.commands?.['addswipe'];
-    if (cmd && typeof cmd.callback === 'function') {
-        await cmd.callback({ switch: 'true' }, text);
-    } else {
-        // Fallback: do what /addswipe does
-        const m = last.message;
-        if (!Array.isArray(m.swipes)) {
-            m.swipes = [m.mes];
-            m.swipe_info = [{}];
-            m.swipe_id = 0;
-        }
-        if (!Array.isArray(m.swipe_info)) m.swipe_info = m.swipes.map(() => ({}));
-        m.swipes.push(text);
-        m.swipe_info.push({ send_date: new Date().toISOString(), extra: { api: 'manual', model: 'reply vault' } });
-        await ctx.saveChat();
-        await ctx.reloadCurrentChat?.();
+    const cmd = ctx().SlashCommandParser?.commands?.['addswipe'];
+    if (!cmd || typeof cmd.callback !== 'function') {
+        toastr.error('找不到 /addswipe 命令，请先复制后手动粘贴。');
+        return;
     }
+    await cmd.callback({ switch: 'true' }, text);
     toastr.success('已添加为最后一楼的新 swipe。');
 }
 
@@ -198,15 +582,18 @@ function saveCurrentManually() {
         toastr.info('最后一楼不是 AI 回复。');
         return;
     }
-    const added = storeTexts(collectMessageTexts(last.message), {
-        mesId: last.mesId,
-        source: 'manual',
-        name: last.message.name,
-    });
-    toastr.info(added ? `已存入 ${added} 条。` : '没有新内容（已存在或为空）。');
+    const added = storeMessage(last.mesId, last.message, 'manual');
+    toastr.info(added ? `已存入 ${added} 条。` : '没有新内容（已存在的已移到顶部）。');
 }
 
-// ---------------------------------------------------------------- UI
+// ------------------------------------------------------------------ UI helpers
+
+function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+}
 
 function fmtTime(ts) {
     const d = new Date(ts);
@@ -216,12 +603,35 @@ function fmtTime(ts) {
 
 const SOURCE_LABEL = { swipe: 'swipe', reroll: '重roll', manual: '手动' };
 
-function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined) e.textContent = text;
-    return e;
+/** Removes leading <br>s / empty paragraphs so the collapsed preview doesn't start with blank lines. */
+function trimLeadingBlank(node) {
+    while (node.firstChild) {
+        const c = node.firstChild;
+        if (c.nodeType === Node.TEXT_NODE && !c.textContent.trim()) { c.remove(); continue; }
+        if (c.nodeType === Node.ELEMENT_NODE) {
+            if (c.tagName === 'BR') { c.remove(); continue; }
+            if (['IMG', 'VIDEO', 'IFRAME', 'svg', 'CANVAS', 'HR'].includes(c.tagName) || c.querySelector('img,video,iframe,svg,canvas')) return;
+            if (!c.textContent.trim()) { c.remove(); continue; }
+            trimLeadingBlank(c);
+        }
+        return;
+    }
 }
+
+function renderFormatted(target, entry) {
+    try {
+        const html = ctx().messageFormatting(entry.text, entry.name || '', false, false, entry.mesId);
+        target.innerHTML = html;
+        trimLeadingBlank(target);
+        return true;
+    } catch (e) {
+        console.warn(`[${MODULE}] messageFormatting failed`, e);
+        target.textContent = entry.text;
+        return false;
+    }
+}
+
+// ------------------------------------------------------------------ panel
 
 function buildPanel() {
     if (document.getElementById(PANEL_ID)) return;
@@ -233,109 +643,291 @@ function buildPanel() {
             <span class="rv-title">回复储存库</span>
             <span class="rv-count"></span>
             <div class="rv-header-btns">
+                <div class="rv-btn rv-icon rv-font-btn" title="字号 / 行间距">Aa</div>
                 <div class="rv-btn rv-save-now menu_button" title="把最后一楼现有的回复存进来">存当前</div>
-                <div class="rv-btn rv-clear menu_button" title="清空本聊天的储存">清空</div>
-                <div class="rv-btn rv-close fa-solid fa-xmark" title="关闭"></div>
+                <div class="rv-btn rv-clear menu_button" title="清空未钉住的条目">清空</div>
+                <div class="rv-btn rv-icon rv-close fa-solid fa-xmark" title="关闭"></div>
             </div>
         </div>
-        <div class="rv-live rv-hidden">
-            <div class="rv-live-head"><span class="rv-dot"></span> 正在生成…（储存库可照常查看/复制）</div>
+        <div class="rv-toggles">
+            <div class="rv-toggle" data-key="anti">防重</div>
+            <div class="rv-toggle" data-key="dice">🎲骰</div>
+            <div class="rv-toggle" data-key="override">⚡覆盖</div>
+            <div class="rv-live rv-hidden"><span class="rv-dot"></span>生成中</div>
         </div>
+        <div class="rv-fontbox rv-hidden">
+            <label>字号 <input type="range" class="rv-font-size" min="11" max="26" step="1"><span class="rv-font-size-val"></span></label>
+            <label>行距 <input type="range" class="rv-line-height" min="1.1" max="2.6" step="0.1"><span class="rv-line-height-val"></span></label>
+        </div>
+        <div class="rv-info rv-hidden"></div>
+        <div class="rv-reveal rv-hidden"></div>
         <div class="rv-list"></div>
+        <div class="rv-rs rv-rs-l" data-dir="l"></div>
+        <div class="rv-rs rv-rs-r" data-dir="r"></div>
+        <div class="rv-rs rv-rs-b" data-dir="b"></div>
+        <div class="rv-rs rv-rs-bl" data-dir="bl"></div>
+        <div class="rv-rs rv-rs-br" data-dir="br"></div>
     `;
     document.body.appendChild(panel);
 
-    panel.querySelector('.rv-close').addEventListener('click', () => togglePanel(false));
-    panel.querySelector('.rv-save-now').addEventListener('click', saveCurrentManually);
-    panel.querySelector('.rv-clear').addEventListener('click', () => {
-        const list = entriesFor();
-        if (!list.length) return;
-        if (!confirm(`清空本聊天的 ${list.length} 条储存？`)) return;
-        list.length = 0;
-        save();
+    const q = sel => panel.querySelector(sel);
+    q('.rv-close').addEventListener('click', () => togglePanel(false));
+    q('.rv-save-now').addEventListener('click', saveCurrentManually);
+    q('.rv-clear').addEventListener('click', () => {
+        const v = vault();
+        if (!v) return;
+        const n = v.entries.filter(e => !e.pinned).length;
+        if (!n) return;
+        if (!confirm(`清空本聊天 ${n} 条未钉住的储存？`)) return;
+        v.entries = v.entries.filter(e => e.pinned);
+        saveVault();
         renderList();
     });
+    q('.rv-font-btn').addEventListener('click', () => q('.rv-fontbox').classList.toggle('rv-hidden'));
 
-    makeDraggable(panel, panel.querySelector('.rv-header'));
-    const pos = settings().panelPos;
-    if (pos) applyPos(panel, pos.left, pos.top);
+    for (const t of panel.querySelectorAll('.rv-toggle')) {
+        t.addEventListener('click', () => {
+            const s = settings();
+            const key = t.dataset.key;
+            s[key].enabled = !s[key].enabled;
+            saveSettings();
+            syncToggles();
+            syncSettingsForm();
+        });
+    }
+
+    q('.rv-info').addEventListener('click', () => {
+        revealOpen = !revealOpen;
+        renderInfo();
+    });
+
+    // font sliders (per device)
+    const ui = uiState();
+    const fs = q('.rv-font-size');
+    const lh = q('.rv-line-height');
+    fs.value = ui.fontSize ?? 15;
+    lh.value = ui.lineHeight ?? 1.6;
+    const applyFont = () => {
+        panel.style.setProperty('--rv-font-size', `${fs.value}px`);
+        panel.style.setProperty('--rv-line-height', String(lh.value));
+        q('.rv-font-size-val').textContent = `${fs.value}px`;
+        q('.rv-line-height-val').textContent = Number(lh.value).toFixed(1);
+    };
+    fs.addEventListener('input', () => { applyFont(); setUiState({ fontSize: Number(fs.value) }); });
+    lh.addEventListener('input', () => { applyFont(); setUiState({ lineHeight: Number(lh.value) }); });
+    applyFont();
+
+    makeDraggable(panel, q('.rv-header'));
+    for (const h of panel.querySelectorAll('.rv-rs')) makeResizable(panel, h);
+    restoreGeometry(panel);
+    syncToggles();
 }
 
-function applyPos(panel, left, top) {
-    const maxL = Math.max(0, window.innerWidth - 80);
-    const maxT = Math.max(0, window.innerHeight - 40);
-    panel.style.left = `${Math.min(Math.max(0, left), maxL)}px`;
-    panel.style.top = `${Math.min(Math.max(0, top), maxT)}px`;
-    panel.style.right = 'auto';
+function clampGeometry(g) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const minW = Math.min(260, vw - EDGE - 4);
+    const minH = 180;
+    const width = Math.max(minW, Math.min(g.width, vw - EDGE - 4));
+    const height = Math.max(minH, Math.min(g.height, vh - 8));
+    const left = Math.max(EDGE, Math.min(g.left, vw - width - 4));
+    const top = Math.max(4, Math.min(g.top, vh - 48));
+    return { left, top, width, height };
+}
+
+function applyGeometry(panel, g) {
+    const c = clampGeometry(g);
+    panel.style.left = `${c.left}px`;
+    panel.style.top = `${c.top}px`;
+    panel.style.width = `${c.width}px`;
+    panel.style.height = `${c.height}px`;
+    return c;
+}
+
+function defaultGeometry() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(460, vw - EDGE - 8);
+    return { left: vw - width - 8, top: 60, width, height: Math.min(Math.round(vh * 0.6), 640) };
+}
+
+function restoreGeometry(panel) {
+    const ui = uiState();
+    const g = ui.geometry && typeof ui.geometry.left === 'number' ? ui.geometry : defaultGeometry();
+    applyGeometry(panel, g);
+}
+
+function currentGeometry(panel) {
+    const r = panel.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
 }
 
 function makeDraggable(panel, handle) {
-    let sx = 0, sy = 0, sl = 0, st = 0, dragging = false;
+    let start = null;
     handle.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.rv-btn')) return;
-        dragging = true;
-        const r = panel.getBoundingClientRect();
-        sx = e.clientX; sy = e.clientY; sl = r.left; st = r.top;
-        handle.setPointerCapture(e.pointerId);
+        if (e.target.closest('.rv-btn, input')) return;
+        e.preventDefault();
+        start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel) };
+        try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic / stale pointer */ }
     });
     handle.addEventListener('pointermove', (e) => {
-        if (!dragging) return;
-        applyPos(panel, sl + e.clientX - sx, st + e.clientY - sy);
+        if (!start) return;
+        e.preventDefault();
+        applyGeometry(panel, { ...start.g, left: start.g.left + e.clientX - start.x, top: start.g.top + e.clientY - start.y });
     });
     const end = () => {
-        if (!dragging) return;
-        dragging = false;
-        const r = panel.getBoundingClientRect();
-        settings().panelPos = { left: Math.round(r.left), top: Math.round(r.top) };
-        save();
+        if (!start) return;
+        start = null;
+        setUiState({ geometry: currentGeometry(panel) });
     };
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
 }
 
-function renderList() {
+function makeResizable(panel, handle) {
+    const dir = handle.dataset.dir;
+    let start = null;
+    handle.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel) };
+        try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic / stale pointer */ }
+        panel.classList.add('rv-resizing');
+    });
+    handle.addEventListener('pointermove', (e) => {
+        if (!start) return;
+        e.preventDefault();
+        const dx = e.clientX - start.x;
+        const dy = e.clientY - start.y;
+        const g = { ...start.g };
+        if (dir.includes('l')) {
+            const right = g.left + g.width;
+            g.left = Math.max(EDGE, g.left + dx);
+            g.width = right - g.left;
+        }
+        if (dir.includes('r')) g.width = start.g.width + dx;
+        if (dir.includes('b')) g.height = start.g.height + dy;
+        applyGeometry(panel, g);
+    });
+    const end = () => {
+        if (!start) return;
+        start = null;
+        panel.classList.remove('rv-resizing');
+        setUiState({ geometry: currentGeometry(panel) });
+    };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+}
+
+function syncToggles() {
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
+    const s = settings();
+    for (const t of panel.querySelectorAll('.rv-toggle')) {
+        t.classList.toggle('rv-on', !!s[t.dataset.key]?.enabled);
+    }
+}
+
+function renderInfo() {
+    const panel = document.getElementById(PANEL_ID);
+    if (!panel) return;
+    const info = panel.querySelector('.rv-info');
+    const reveal = panel.querySelector('.rv-reveal');
+    if (!lastRoll) {
+        info.classList.add('rv-hidden');
+        reveal.classList.add('rv-hidden');
+        return;
+    }
+    const bits = [];
+    if (lastRoll.antiCount) bits.push(`防重 ${lastRoll.antiCount} 条`);
+    if (lastRoll.cards.length) {
+        bits.push(lastRoll.secret && !revealOpen
+            ? `🎲 ${lastRoll.cards.length} 张（保密）`
+            : `🎲 ${lastRoll.cards.map(c => c.split('：')[1]?.split('（')[0] ?? c).join(' / ')}`);
+    }
+    if (lastRoll.override) bits.push('⚡覆盖');
+    info.textContent = `本轮：${bits.join(' · ') || '无注入'} ${revealOpen ? '▴' : '▾'}`;
+    info.classList.remove('rv-hidden');
+    reveal.classList.toggle('rv-hidden', !revealOpen);
+    if (revealOpen) {
+        reveal.textContent = lastRoll.text || '（本轮只有参数覆盖，没有注入文本）';
+    }
+}
+
+function renderList() {
+    const panel = document.getElementById(PANEL_ID);
+    if (!panel || panel.classList.contains('rv-hidden')) return;
     const listEl = panel.querySelector('.rv-list');
-    const list = currentChatId() ? entriesFor() : [];
+    const v = vault();
+    const list = sortedEntries();
     panel.querySelector('.rv-count').textContent = `(${list.length})`;
     listEl.replaceChildren();
 
-    if (!currentChatId()) {
+    if (!v) {
         listEl.appendChild(el('div', 'rv-empty', '先打开一个聊天。'));
         return;
     }
     if (!list.length) {
-        listEl.appendChild(el('div', 'rv-empty', '还没有储存。点击 swipe → 或 重roll 时，当前楼层的回复会自动存到这里。'));
+        listEl.appendChild(el('div', 'rv-empty', '还没有储存。点 swipe → 或 重roll 时，当前楼层的回复会自动存到这里；下一楼的新回复完成后，旧楼层未钉住的条目会自动清掉。'));
         return;
     }
+    const currentFloor = lastBotMessage();
 
     for (const entry of list) {
         const item = el('div', 'rv-item');
+        if (entry.pinned) item.classList.add('rv-pinned');
+        const stale = !currentFloor || entry.mesId !== currentFloor.mesId || entry.anchor !== anchorOf(currentFloor.mesId);
+        if (stale) item.classList.add('rv-other-floor');
+
         const meta = el('div', 'rv-meta');
         meta.appendChild(el('span', `rv-tag rv-tag-${entry.source}`, SOURCE_LABEL[entry.source] || entry.source));
         meta.appendChild(el('span', 'rv-sub', `#${entry.mesId} · ${fmtTime(entry.time)} · ${entry.text.length}字`));
+
         const btns = el('div', 'rv-item-btns');
+        const bPin = el('div', `rv-btn rv-icon rv-pin fa-solid fa-thumbtack${entry.pinned ? ' rv-on' : ''}`);
+        bPin.title = entry.pinned ? '取消钉住' : '钉住（置顶，不会被自动清掉）';
+        const bRaw = el('div', 'rv-btn rv-icon rv-raw', rawView.has(entry.id) ? '渲染' : '原文');
+        bRaw.title = '切换 渲染 / 原文';
         const bCopy = el('div', 'rv-btn menu_button', '复制');
-        const bAdd = el('div', 'rv-btn menu_button', '添加为swipe');
-        const bDel = el('div', 'rv-btn rv-del fa-solid fa-trash-can');
+        const bAdd = el('div', 'rv-btn menu_button rv-add', '添加为swipe');
+        const bDel = el('div', 'rv-btn rv-icon rv-del fa-solid fa-trash-can');
         bDel.title = '删除';
-        btns.append(bCopy, bAdd, bDel);
+        btns.append(bPin, bRaw, bCopy, bAdd, bDel);
         meta.appendChild(btns);
 
-        const body = el('div', 'rv-text', entry.text);
-        body.addEventListener('click', () => item.classList.toggle('rv-expanded'));
+        const body = el('div', 'rv-text');
+        if (rawView.has(entry.id)) {
+            body.classList.add('rv-raw-text');
+            body.textContent = entry.text;
+        } else {
+            body.classList.add('mes_text');
+            renderFormatted(body, entry);
+        }
+        body.addEventListener('click', (e) => {
+            if (e.target.closest('a, button, summary, details')) return;
+            if (window.getSelection()?.toString()) return; // don't collapse while selecting text
+            item.classList.toggle('rv-expanded');
+        });
 
+        bPin.addEventListener('click', () => {
+            entry.pinned = !entry.pinned;
+            saveVault();
+            renderList();
+        });
+        bRaw.addEventListener('click', () => {
+            rawView.has(entry.id) ? rawView.delete(entry.id) : rawView.add(entry.id);
+            renderList();
+        });
         bCopy.addEventListener('click', async () => {
             const ok = await copyText(entry.text);
-            ok ? toastr.success('已复制') : toastr.error('复制失败，请展开后手动选择文本');
+            ok ? toastr.success('已复制') : toastr.error('复制失败：切到「原文」后长按手动选择');
         });
         bAdd.addEventListener('click', () => addAsSwipe(entry.text));
         bDel.addEventListener('click', () => {
-            const arr = entriesFor();
-            const i = arr.findIndex(e => e.id === entry.id);
-            if (i >= 0) arr.splice(i, 1);
-            save();
+            const vv = vault();
+            if (!vv) return;
+            vv.entries = vv.entries.filter(e => e.id !== entry.id);
+            saveVault();
             renderList();
         });
 
@@ -344,10 +936,12 @@ function renderList() {
     }
 }
 
-function updateLive() {
+function updateGenUI() {
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
-    panel.querySelector('.rv-live').classList.toggle('rv-hidden', !isGenerating);
+    const gen = isGeneratingNow();
+    panel.classList.toggle('rv-generating', gen);
+    panel.querySelector('.rv-live').classList.toggle('rv-hidden', !gen);
 }
 
 function togglePanel(force) {
@@ -356,8 +950,11 @@ function togglePanel(force) {
     const show = force ?? panel.classList.contains('rv-hidden');
     panel.classList.toggle('rv-hidden', !show);
     if (show) {
+        restoreGeometry(panel);
         renderList();
-        updateLive();
+        renderInfo();
+        updateGenUI();
+        syncToggles();
     }
 }
 
@@ -387,48 +984,226 @@ function buildWandItem() {
     menu.appendChild(item);
 }
 
+// ------------------------------------------------------------------ settings form
+
+function getPath(obj, path) {
+    return path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
+}
+function setPath(obj, path, value) {
+    const keys = path.split('.');
+    const last = keys.pop();
+    const target = keys.reduce((o, k) => o[k], obj);
+    target[last] = value;
+}
+
 function buildSettings() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host || document.getElementById('reply-vault-settings')) return;
-    const s = settings();
     const wrap = el('div');
     wrap.id = 'reply-vault-settings';
     wrap.innerHTML = `
-        <div class="inline-drawer">
-            <div class="inline-drawer-toggle inline-drawer-header">
-                <b>回复储存库 Reply Vault</b>
-                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>回复储存库 Reply Vault</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content rv-settings">
+            <div class="flex-container">
+                <div class="menu_button rv-open">打开储存库</div>
             </div>
-            <div class="inline-drawer-content">
-                <label class="checkbox_label"><input type="checkbox" class="rv-opt-enabled"> swipe / 重roll 时自动储存</label>
-                <label class="checkbox_label"><input type="checkbox" class="rv-opt-fab"> 显示悬浮按钮</label>
-                <label>每个聊天最多保留 <input type="number" class="text_pole rv-opt-max" min="1" max="1000" style="width:6em"> 条</label>
-                <div class="flex-container">
-                    <div class="menu_button rv-open">打开储存库</div>
-                    <div class="menu_button rv-wipe-all">清空所有聊天的储存</div>
-                </div>
+
+            <h4>储存库</h4>
+            <label class="checkbox_label"><input type="checkbox" data-rv="autoStore"> swipe / 重roll 时自动储存</label>
+            <label class="checkbox_label"><input type="checkbox" data-rv="showFab"> 显示悬浮按钮</label>
+            <label>每个聊天最多保留（未钉住）<input type="number" class="text_pole rv-num" data-rv="maxPerChat" min="1" max="500"> 条</label>
+
+            <h4>注入位置（防重 + 灵感卡共用）</h4>
+            <label>深度 <select class="text_pole rv-sel" data-rv="inject.depth" data-type="number">
+                <option value="0">0（最后一条消息之后）</option><option value="1">1</option><option value="2">2</option>
+            </select></label>
+            <label>角色 <select class="text_pole rv-sel" data-rv="inject.role">
+                <option value="system">system</option><option value="user">user</option>
+            </select></label>
+
+            <h4>防重复注入（仅 swipe / 重roll）</h4>
+            <label class="checkbox_label"><input type="checkbox" data-rv="anti.enabled"> 启用</label>
+            <label>最多注入 <input type="number" class="text_pole rv-num" data-rv="anti.maxItems" min="1" max="10"> 条，每条最多 <input type="number" class="text_pole rv-num" data-rv="anti.maxChars" min="50" max="2000"> 字</label>
+            <label>摘要提取正则（第 1 个捕获组；匹配不到就用去标签后的正文开头）
+                <input type="text" class="text_pole" data-rv="anti.regex"></label>
+            <div class="rv-tpl-row">
+                <select class="text_pole rv-tpl-select"></select>
+                <div class="menu_button rv-tpl-add" title="新建模板">＋</div>
+                <div class="menu_button rv-tpl-del" title="删除当前模板">－</div>
+                <div class="menu_button rv-tpl-reset" title="恢复默认模板">↺</div>
             </div>
-        </div>`;
+            <input type="text" class="text_pole rv-tpl-name" placeholder="模板名">
+            <textarea class="text_pole rv-tpl-text" rows="7" placeholder="用 {摘要} 表示旧回复摘要列表"></textarea>
+
+            <h4>灵感卡骰子</h4>
+            <label class="checkbox_label"><input type="checkbox" data-rv="dice.enabled"> 启用</label>
+            <label class="checkbox_label"><input type="checkbox" data-rv="dice.everyTurn"> 普通发送也触发（默认仅 swipe / 重roll）</label>
+            <label class="checkbox_label"><input type="checkbox" data-rv="dice.secret"> 保密模式（抽到什么先不显示）</label>
+            <label>触发概率 <input type="number" class="text_pole rv-num" data-rv="dice.prob" min="0" max="100"> %，每次发 <input type="number" class="text_pole rv-num" data-rv="dice.cards" min="1" max="5"> 张（每组最多 1 张）</label>
+            <label>最近 <input type="number" class="text_pole rv-num" data-rv="dice.noRepeat" min="0" max="10"> 次抽过的不再抽</label>
+            <label>灵感卡模板（{灵感卡} = 卡片列表）
+                <textarea class="text_pole" rows="4" data-rv="dice.template"></textarea></label>
+            <div class="rv-pools"></div>
+            <div class="flex-container">
+                <div class="menu_button rv-pool-add">＋ 新词池</div>
+                <div class="menu_button rv-pool-reset">↺ 恢复默认词池</div>
+            </div>
+
+            <h4>划卡单次覆盖（仅 swipe / 重roll 这一次请求，不写盘）</h4>
+            <label class="checkbox_label"><input type="checkbox" data-rv="override.enabled"> 启用</label>
+            <div class="rv-grid">
+                <label>temperature <input type="text" class="text_pole" data-rv="override.temperature" placeholder="不改"></label>
+                <label>top_p <input type="text" class="text_pole" data-rv="override.top_p" placeholder="不改"></label>
+                <label>frequency_penalty <input type="text" class="text_pole" data-rv="override.frequency_penalty" placeholder="不改"></label>
+                <label>presence_penalty <input type="text" class="text_pole" data-rv="override.presence_penalty" placeholder="不改"></label>
+            </div>
+            <label>附加字段（YAML，自定义 OpenAI 兼容来源会合并进「附加参数」发给中转站）
+                <textarea class="text_pole" rows="3" data-rv="override.yaml"></textarea></label>
+        </div>
+    </div>`;
     host.appendChild(wrap);
-    const q = sel => wrap.querySelector(sel);
-    q('.rv-opt-enabled').checked = !!s.enabled;
-    q('.rv-opt-fab').checked = !!s.showFab;
-    q('.rv-opt-max').value = s.maxPerChat;
-    q('.rv-opt-enabled').addEventListener('change', e => { s.enabled = e.target.checked; save(); });
-    q('.rv-opt-fab').addEventListener('change', e => { s.showFab = e.target.checked; save(); updateFab(); });
-    q('.rv-opt-max').addEventListener('change', e => { s.maxPerChat = Math.max(1, Number(e.target.value) || 100); save(); });
-    q('.rv-open').addEventListener('click', () => togglePanel(true));
-    q('.rv-wipe-all').addEventListener('click', () => {
-        if (!confirm('清空所有聊天的回复储存？此操作不可撤销。')) return;
-        s.chats = {};
-        save();
-        renderList();
+
+    // generic bindings
+    for (const input of wrap.querySelectorAll('[data-rv]')) {
+        const path = input.dataset.rv;
+        const evt = input.type === 'checkbox' || input.tagName === 'SELECT' ? 'change' : 'input';
+        input.addEventListener(evt, () => {
+            let value;
+            if (input.type === 'checkbox') value = input.checked;
+            else if (input.type === 'number' || input.dataset.type === 'number') value = Number(input.value);
+            else value = input.value;
+            setPath(settings(), path, value);
+            saveSettings();
+            if (path === 'showFab') updateFab();
+            syncToggles();
+        });
+    }
+
+    wrap.querySelector('.rv-open').addEventListener('click', () => togglePanel(true));
+
+    // templates
+    const tplSel = wrap.querySelector('.rv-tpl-select');
+    const tplName = wrap.querySelector('.rv-tpl-name');
+    const tplText = wrap.querySelector('.rv-tpl-text');
+    tplSel.addEventListener('change', () => {
+        settings().anti.active = Number(tplSel.value);
+        saveSettings();
+        syncSettingsForm();
     });
+    tplName.addEventListener('input', () => {
+        const a = settings().anti;
+        a.templates[a.active].name = tplName.value;
+        tplSel.options[tplSel.selectedIndex].textContent = tplName.value || '(未命名)';
+        saveSettings();
+    });
+    tplText.addEventListener('input', () => {
+        const a = settings().anti;
+        a.templates[a.active].text = tplText.value;
+        saveSettings();
+    });
+    wrap.querySelector('.rv-tpl-add').addEventListener('click', () => {
+        const a = settings().anti;
+        a.templates.push({ name: `模板${a.templates.length + 1}`, text: '{摘要}' });
+        a.active = a.templates.length - 1;
+        saveSettings();
+        syncSettingsForm();
+    });
+    wrap.querySelector('.rv-tpl-del').addEventListener('click', () => {
+        const a = settings().anti;
+        if (a.templates.length <= 1) return toastr.info('至少保留一个模板');
+        if (!confirm(`删除模板「${a.templates[a.active].name}」？`)) return;
+        a.templates.splice(a.active, 1);
+        a.active = 0;
+        saveSettings();
+        syncSettingsForm();
+    });
+    wrap.querySelector('.rv-tpl-reset').addEventListener('click', () => {
+        if (!confirm('恢复默认的 3 个模板？自定义模板会被覆盖。')) return;
+        const a = settings().anti;
+        a.templates = structuredClone(ANTI_TEMPLATES);
+        a.active = 0;
+        saveSettings();
+        syncSettingsForm();
+    });
+
+    wrap.querySelector('.rv-pool-add').addEventListener('click', () => {
+        settings().dice.pools.push({ id: `p${Date.now().toString(36)}`, name: '新词池', enabled: true, items: [] });
+        saveSettings();
+        renderPools();
+    });
+    wrap.querySelector('.rv-pool-reset').addEventListener('click', () => {
+        if (!confirm('恢复默认词池？自定义词池会被覆盖。')) return;
+        settings().dice.pools = structuredClone(DEFAULT_POOLS);
+        saveSettings();
+        renderPools();
+    });
+
+    syncSettingsForm();
+}
+
+function renderPools() {
+    const box = document.querySelector('#reply-vault-settings .rv-pools');
+    if (!box) return;
+    box.replaceChildren();
+    const pools = settings().dice.pools;
+    pools.forEach((pool, i) => {
+        const row = el('div', 'rv-pool');
+        const head = el('div', 'rv-pool-head');
+        const cb = el('input');
+        cb.type = 'checkbox';
+        cb.checked = !!pool.enabled;
+        const name = el('input', 'text_pole rv-pool-name');
+        name.value = pool.name;
+        const del = el('div', 'menu_button', '删除');
+        head.append(cb, name, del);
+        const ta = el('textarea', 'text_pole');
+        ta.rows = 4;
+        ta.placeholder = pool.id === 'style' ? '一行一个，格式：作者｜风格特征' : '一行一个';
+        ta.value = (pool.items || []).join('\n');
+        cb.addEventListener('change', () => { pool.enabled = cb.checked; saveSettings(); });
+        name.addEventListener('input', () => { pool.name = name.value; saveSettings(); });
+        ta.addEventListener('input', () => { pool.items = ta.value.split('\n').map(x => x.trim()).filter(Boolean); saveSettings(); });
+        del.addEventListener('click', () => {
+            if (!confirm(`删除词池「${pool.name}」？`)) return;
+            pools.splice(i, 1);
+            saveSettings();
+            renderPools();
+        });
+        row.append(head, ta);
+        box.appendChild(row);
+    });
+}
+
+function syncSettingsForm() {
+    const wrap = document.getElementById('reply-vault-settings');
+    if (!wrap) return;
+    const s = settings();
+    for (const input of wrap.querySelectorAll('[data-rv]')) {
+        const v = getPath(s, input.dataset.rv);
+        if (input.type === 'checkbox') input.checked = !!v;
+        else input.value = v ?? '';
+    }
+    const a = s.anti;
+    if (a.active >= a.templates.length) a.active = 0;
+    const tplSel = wrap.querySelector('.rv-tpl-select');
+    tplSel.replaceChildren(...a.templates.map((t, i) => {
+        const o = el('option', '', t.name || '(未命名)');
+        o.value = String(i);
+        return o;
+    }));
+    tplSel.value = String(a.active);
+    wrap.querySelector('.rv-tpl-name').value = a.templates[a.active].name;
+    wrap.querySelector('.rv-tpl-text').value = a.templates[a.active].text;
+    renderPools();
 }
 
 function registerCommand() {
     try {
-        const { SlashCommandParser, SlashCommand } = ctx;
+        const { SlashCommandParser, SlashCommand } = ctx();
         if (!SlashCommandParser || !SlashCommand) return;
         SlashCommandParser.addCommandObject(SlashCommand.fromProps({
             name: 'replyvault',
@@ -441,11 +1216,10 @@ function registerCommand() {
     }
 }
 
-// ---------------------------------------------------------------- init
+// ------------------------------------------------------------------ init
 
 (function init() {
-    ctx = SillyTavern.getContext();
-    const { eventSource, eventTypes } = ctx;
+    const { eventSource, eventTypes } = ctx();
     settings();
 
     buildPanel();
@@ -455,9 +1229,27 @@ function registerCommand() {
     registerCommand();
 
     eventSource.on(eventTypes.GENERATION_STARTED, onGenerationStarted);
-    eventSource.on(eventTypes.GENERATION_ENDED, onGenerationFinished);
+    eventSource.on(eventTypes.GENERATION_ENDED, () => onGenerationFinished());
     eventSource.on(eventTypes.GENERATION_STOPPED, onGenerationFinished);
-    eventSource.on(eventTypes.CHAT_CHANGED, () => { isGenerating = false; renderList(); updateLive(); });
+    eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, onMessageReceived);
+    eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
+    eventSource.on(eventTypes.MESSAGE_DELETED, () => renderList());
+    eventSource.on(eventTypes.MESSAGE_SWIPED, () => renderList());
+
+    // iOS: returning from background / bfcache
+    const resync = () => {
+        if (document.visibilityState !== 'visible') return;
+        isGenerating = isGenerating && isGeneratingNow();
+        updateGenUI();
+        renderList();
+    };
+    document.addEventListener('visibilitychange', resync);
+    window.addEventListener('pageshow', resync);
+    window.addEventListener('resize', () => {
+        const panel = document.getElementById(PANEL_ID);
+        if (panel && !panel.classList.contains('rv-hidden')) applyGeometry(panel, currentGeometry(panel));
+    });
 
     console.log(`[${MODULE}] loaded`);
 })();

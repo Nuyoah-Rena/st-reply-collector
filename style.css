@@ -1,19 +1,23 @@
 #reply-vault-panel {
+    --rv-font-size: 15px;
+    --rv-line-height: 1.6;
     position: fixed;
-    top: 70px;
-    right: 12px;
-    width: min(460px, 94vw);
-    max-height: min(70vh, 720px);
+    top: 60px;
+    left: 20px;
+    width: min(460px, calc(100vw - 28px));
+    height: 60vh;
     display: flex;
     flex-direction: column;
     z-index: 9999;
     background: var(--SmartThemeBlurTintColor, rgba(23, 23, 23, 0.95));
     backdrop-filter: blur(var(--SmartThemeBlurStrength, 8px));
+    -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 8px));
     color: var(--SmartThemeBodyColor, #ddd);
     border: 1px solid var(--SmartThemeBorderColor, #555);
     border-radius: 10px;
     box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
-    font-size: calc(var(--mainFontSize, 15px) * 0.95);
+    font-size: 14px;
+    overscroll-behavior: contain;
 }
 
 #reply-vault-panel.rv-hidden,
@@ -22,18 +26,22 @@
     display: none !important;
 }
 
+#reply-vault-panel.rv-resizing { user-select: none; }
+
+/* ---------- header (drag handle) ---------- */
 #reply-vault-panel .rv-header {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--SmartThemeBorderColor, #555);
+    padding: 8px 8px 6px 10px;
     cursor: move;
     user-select: none;
+    -webkit-user-select: none;
     touch-action: none;
+    flex: 0 0 auto;
 }
 
-#reply-vault-panel .rv-title { font-weight: bold; }
+#reply-vault-panel .rv-title { font-weight: bold; white-space: nowrap; }
 #reply-vault-panel .rv-count { opacity: 0.7; }
 
 #reply-vault-panel .rv-header-btns {
@@ -45,20 +53,61 @@
 
 #reply-vault-panel .rv-btn {
     cursor: pointer;
-    padding: 2px 8px;
+    padding: 4px 8px;
     margin: 0;
-    font-size: 0.9em;
+    font-size: 13px;
     white-space: nowrap;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
 }
 
-#reply-vault-panel .rv-close { font-size: 1.2em; padding: 2px 6px; opacity: 0.8; }
-#reply-vault-panel .rv-close:hover { opacity: 1; }
+#reply-vault-panel .rv-icon {
+    min-width: 30px;
+    opacity: 0.8;
+    border-radius: 6px;
+}
+#reply-vault-panel .rv-icon:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+#reply-vault-panel .rv-close { font-size: 18px; }
+#reply-vault-panel .rv-font-btn { font-weight: bold; font-family: serif; }
+
+/* ---------- quick toggles ---------- */
+#reply-vault-panel .rv-toggles {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px 6px;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+}
+
+#reply-vault-panel .rv-toggle {
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    padding: 3px 10px;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 14px;
+    font-size: 13px;
+    border: 1px solid var(--SmartThemeBorderColor, #555);
+    opacity: 0.55;
+}
+#reply-vault-panel .rv-toggle.rv-on {
+    opacity: 1;
+    background: rgba(90, 160, 255, 0.28);
+    border-color: rgba(90, 160, 255, 0.7);
+}
 
 #reply-vault-panel .rv-live {
-    padding: 4px 10px;
-    font-size: 0.85em;
+    margin-left: auto;
+    font-size: 12px;
     opacity: 0.85;
-    border-bottom: 1px dashed var(--SmartThemeBorderColor, #555);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
 }
 
 #reply-vault-panel .rv-dot {
@@ -69,16 +118,64 @@
     background: #4caf50;
     animation: rv-blink 1s infinite;
 }
-
 @keyframes rv-blink { 50% { opacity: 0.2; } }
 
-#reply-vault-panel .rv-list {
-    overflow-y: auto;
+/* ---------- font box ---------- */
+#reply-vault-panel .rv-fontbox {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 12px 8px;
+    font-size: 13px;
+    flex: 0 0 auto;
+}
+#reply-vault-panel .rv-fontbox label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+#reply-vault-panel .rv-fontbox input[type="range"] { flex: 1; }
+#reply-vault-panel .rv-fontbox span { min-width: 3em; text-align: right; opacity: 0.8; }
+
+/* ---------- roll info ---------- */
+#reply-vault-panel .rv-info {
+    padding: 4px 12px;
+    font-size: 12px;
+    opacity: 0.8;
+    cursor: pointer;
+    border-top: 1px dashed var(--SmartThemeBorderColor, #555);
+    flex: 0 0 auto;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#reply-vault-panel .rv-reveal {
+    margin: 0 10px 6px;
     padding: 6px 8px;
-    flex: 1 1 auto;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 30%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: rgba(0, 0, 0, 0.25);
+    border-radius: 6px;
+    flex: 0 1 auto;
 }
 
-#reply-vault-panel .rv-empty { opacity: 0.7; padding: 10px 4px; }
+/* ---------- list ---------- */
+#reply-vault-panel .rv-list {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding: 6px 10px 10px;
+    flex: 1 1 auto;
+    min-height: 0;
+    border-top: 1px solid var(--SmartThemeBorderColor, #555);
+}
+
+#reply-vault-panel .rv-empty { opacity: 0.7; padding: 10px 4px; line-height: 1.6; }
 
 #reply-vault-panel .rv-item {
     border: 1px solid var(--SmartThemeBorderColor, #555);
@@ -87,6 +184,8 @@
     margin-bottom: 8px;
     background: rgba(0, 0, 0, 0.15);
 }
+#reply-vault-panel .rv-item.rv-pinned { border-color: rgba(255, 200, 80, 0.75); }
+#reply-vault-panel .rv-item.rv-other-floor { opacity: 0.75; }
 
 #reply-vault-panel .rv-meta {
     display: flex;
@@ -94,7 +193,7 @@
     flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 4px;
-    font-size: 0.85em;
+    font-size: 12px;
 }
 
 #reply-vault-panel .rv-tag {
@@ -110,33 +209,73 @@
 #reply-vault-panel .rv-item-btns {
     margin-left: auto;
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
+}
+#reply-vault-panel .rv-item-btns .rv-btn { font-size: 12px; padding: 3px 7px; }
+#reply-vault-panel .rv-pin.rv-on { color: rgb(255, 200, 80); opacity: 1; }
+#reply-vault-panel .rv-raw { font-size: 12px; }
+
+#reply-vault-panel.rv-generating .rv-add {
+    opacity: 0.35;
+    pointer-events: none;
+    filter: grayscale(1);
 }
 
 #reply-vault-panel .rv-text {
-    white-space: pre-wrap;
+    font-size: var(--rv-font-size);
+    line-height: var(--rv-line-height);
     word-break: break-word;
-    max-height: 7.5em;
+    max-height: calc(var(--rv-font-size) * var(--rv-line-height) * 5);
     overflow: hidden;
     cursor: pointer;
     user-select: text;
-    -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
-    mask-image: linear-gradient(to bottom, #000 70%, transparent);
+    -webkit-user-select: text;
+    -webkit-mask-image: linear-gradient(to bottom, #000 65%, transparent);
+    mask-image: linear-gradient(to bottom, #000 65%, transparent);
 }
+#reply-vault-panel .rv-text.rv-raw-text { white-space: pre-wrap; }
+#reply-vault-panel .rv-text.mes_text { padding: 0; }
+#reply-vault-panel .rv-text p { margin: 0 0 0.6em; }
 
 #reply-vault-panel .rv-expanded .rv-text {
-    max-height: 45vh;
-    overflow-y: auto;
+    max-height: none;
+    overflow: visible;
     -webkit-mask-image: none;
     mask-image: none;
 }
 
+/* ---------- resize handles (wide touch targets) ---------- */
+#reply-vault-panel .rv-rs {
+    position: absolute;
+    touch-action: none;
+    z-index: 2;
+}
+#reply-vault-panel .rv-rs-l { left: -10px; top: 40px; bottom: 22px; width: 22px; cursor: ew-resize; }
+#reply-vault-panel .rv-rs-r { right: -10px; top: 40px; bottom: 22px; width: 22px; cursor: ew-resize; }
+#reply-vault-panel .rv-rs-b { left: 22px; right: 22px; bottom: -10px; height: 22px; cursor: ns-resize; }
+#reply-vault-panel .rv-rs-bl { left: -10px; bottom: -10px; width: 30px; height: 30px; cursor: nesw-resize; }
+#reply-vault-panel .rv-rs-br { right: -10px; bottom: -10px; width: 30px; height: 30px; cursor: nwse-resize; }
+#reply-vault-panel .rv-rs-br::after,
+#reply-vault-panel .rv-rs-bl::after {
+    content: '';
+    position: absolute;
+    bottom: 13px;
+    width: 9px;
+    height: 9px;
+    opacity: 0.45;
+    border-bottom: 2px solid currentColor;
+}
+#reply-vault-panel .rv-rs-br::after { right: 13px; border-right: 2px solid currentColor; }
+#reply-vault-panel .rv-rs-bl::after { left: 13px; border-left: 2px solid currentColor; }
+
+/* ---------- fab ---------- */
 #reply-vault-fab {
     position: fixed;
     right: 14px;
     bottom: 110px;
-    width: 38px;
-    height: 38px;
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
     display: flex;
     align-items: center;
@@ -150,3 +289,16 @@
     opacity: 0.75;
 }
 #reply-vault-fab:hover { opacity: 1; }
+
+/* ---------- settings ---------- */
+#reply-vault-settings .rv-settings h4 { margin: 12px 0 4px; }
+#reply-vault-settings .rv-settings label { display: block; margin: 4px 0; }
+#reply-vault-settings .rv-settings .checkbox_label { display: flex; }
+#reply-vault-settings .rv-num { width: 5em; display: inline-block; }
+#reply-vault-settings .rv-sel { width: auto; display: inline-block; }
+#reply-vault-settings .rv-tpl-row { display: flex; gap: 4px; align-items: center; margin-top: 6px; }
+#reply-vault-settings .rv-tpl-row select { flex: 1; }
+#reply-vault-settings .rv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+#reply-vault-settings .rv-pool { border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 6px; padding: 6px; margin: 6px 0; }
+#reply-vault-settings .rv-pool-head { display: flex; gap: 6px; align-items: center; }
+#reply-vault-settings .rv-pool-name { flex: 1; }
