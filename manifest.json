@@ -1,0 +1,12 @@
+{
+    "display_name": "Reply Vault (回复储存库)",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "nuyoah-rena",
+    "version": "1.0.0",
+    "homePage": "https://github.com/nuyoah-rena/st-reply-collector",
+    "auto_update": true
+}
