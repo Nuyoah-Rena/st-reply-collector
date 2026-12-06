@@ -139,7 +139,6 @@ let metaDirty = false;
 /** @type {{cards:string[], antiCount:number, override:boolean, text:string, secret:boolean, time:number}|null} */
 let lastRoll = null;
 let revealOpen = false;
-const rawView = new Set();
 
 function deepFill(target, source) {
     for (const [k, v] of Object.entries(source)) {
@@ -236,6 +235,8 @@ function storeMessage(mesId, message, source) {
     const others = Array.isArray(message.swipes) ? message.swipes.filter(t => typeof t === 'string' && t !== current) : [];
     const ordered = [...new Set([...others.reverse(), current])].filter(t => t.trim());
     const anchor = anchorOf(mesId);
+    const swipes = Array.isArray(message.swipes) ? message.swipes : [];
+    const branchFor = (t) => { const i = swipes.indexOf(t); return i >= 0 ? i + 1 : (swipes.length ? null : 1); };
     let added = 0;
     for (const text of ordered) { // last one (current) is unshifted last => top
         const i = v.entries.findIndex(e => e.text === text);
@@ -244,15 +245,17 @@ function storeMessage(mesId, message, source) {
             entry = v.entries.splice(i, 1)[0];
             entry.mesId = mesId;
             entry.anchor = anchor;
+            entry.branch = branchFor(text);
             entry.time = Date.now();
         } else {
             entry = {
                 id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
-                text, time: Date.now(), mesId, anchor, source, name: message.name || '', pinned: false,
+                text, time: Date.now(), mesId, anchor, branch: branchFor(text), source, name: message.name || '', pinned: false,
             };
             added++;
         }
         v.entries.unshift(entry);
+        curId = entry.id; // reader jumps to the reply that was on screen
     }
     // cap unpinned entries
     const max = Math.max(1, Number(settings().maxPerChat) || 50);
@@ -527,7 +530,9 @@ function onChatChanged() {
     pendingOverride = false;
     isGenerating = false;
     lastRoll = null;
-    rawView.clear();
+    rawMode = false;
+    curId = null;
+    pagerNote = '正文可左右滑翻页';
     migrateV1();
     renderList();
     renderInfo();
@@ -560,20 +565,21 @@ async function copyText(text) {
 async function addAsSwipe(text) {
     if (stopButtonVisible()) {
         toastr.warning('正在生成中，结束后再添加为 swipe（复制不受影响）。');
-        return;
+        return false;
     }
     const last = lastBotMessage();
     if (!last) {
         toastr.warning('最后一楼不是 AI 回复，无法添加 swipe。');
-        return;
+        return false;
     }
     const cmd = ctx().SlashCommandParser?.commands?.['addswipe'];
     if (!cmd || typeof cmd.callback !== 'function') {
         toastr.error('找不到 /addswipe 命令，请先复制后手动粘贴。');
-        return;
+        return false;
     }
     await cmd.callback({ switch: 'true' }, text);
     toastr.success('已添加为最后一楼的新 swipe。');
+    return true;
 }
 
 function saveCurrentManually() {
@@ -583,6 +589,8 @@ function saveCurrentManually() {
         return;
     }
     const added = storeMessage(last.mesId, last.message, 'manual');
+    pagerNote = added ? '已存入当前回复' : '已在库中，已跳到该条';
+    renderList();
     toastr.info(added ? `已存入 ${added} 条。` : '没有新内容（已存在的已移到顶部）。');
 }
 
@@ -598,12 +606,14 @@ function el(tag, cls, text) {
 function fmtTime(ts) {
     const d = new Date(ts);
     const p = n => String(n).padStart(2, '0');
-    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    const now = new Date();
+    const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+    return d.toDateString() === now.toDateString() ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`;
 }
 
 const SOURCE_LABEL = { swipe: 'swipe', reroll: '重roll', manual: '手动' };
 
-/** Removes leading <br>s / empty paragraphs so the collapsed preview doesn't start with blank lines. */
+/** Removes leading <br>s / empty paragraphs so the reader doesn't start with blank lines. */
 function trimLeadingBlank(node) {
     while (node.firstChild) {
         const c = node.firstChild;
@@ -620,8 +630,7 @@ function trimLeadingBlank(node) {
 
 function renderFormatted(target, entry) {
     try {
-        const html = ctx().messageFormatting(entry.text, entry.name || '', false, false, entry.mesId);
-        target.innerHTML = html;
+        target.innerHTML = ctx().messageFormatting(entry.text, entry.name || '', false, false, entry.mesId);
         trimLeadingBlank(target);
         return true;
     } catch (e) {
@@ -631,71 +640,179 @@ function renderFormatted(target, entry) {
     }
 }
 
+/** Branch number (1-based swipe index) of an entry; recorded at store time, looked up for older entries. */
+function branchOf(entry) {
+    if (Number.isInteger(entry.branch)) return entry.branch;
+    const m = chatArr()[entry.mesId];
+    const i = Array.isArray(m?.swipes) ? m.swipes.indexOf(entry.text) : -1;
+    return i >= 0 ? i + 1 : null;
+}
+
+// ------------------------------------------------------------------ SVG icons (static)
+
+const svg = (w, body, extra = '') => `<svg viewBox="0 0 24 24" width="${w}" height="${w}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" ${extra}>${body}</svg>`;
+const ICON = {
+    font: svg(17.5, '<path d="M2 19l3.2-8.5L8.4 19M3.1 16.2h4.2M11 19l5.5-14L22 19M12.9 14.3h7.2"/>', 'stroke-width="1.9"'),
+    save: svg(17, '<path d="M12 3.5v10.5m0 0l-3.5-3.5M12 14l3.5-3.5"/><path d="M4.5 14.5v3.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3.5"/>', 'stroke-width="2"'),
+    broom: svg(20, '<path d="M18.2 4L15.4 10.4"/><path d="M11.2 12.7C12.2 8.4 19 10.3 18.2 14.6Z"/><path d="M11.2 12.7Q8.8 15.1 5.8 16.9Q11.2 19.6 16.4 20.1Q18.6 17.7 18.2 14.6"/><path d="M10.1 18.7L11.7 16.3M13.5 19.6L15 17.2"/><path fill="currentColor" stroke="none" d="M9 3.9Q9.7 5.4 11.2 6.1Q9.7 6.8 9 8.3Q8.3 6.8 6.8 6.1Q8.3 5.4 9 3.9ZM6.25 8.3Q6.72 9.28 7.7 9.75Q6.72 10.22 6.25 11.2Q5.78 10.22 4.8 9.75Q5.78 9.28 6.25 8.3Z"/>', 'stroke-width="1.8" style="position:relative;top:-1px;"'),
+    min: svg(15.5, '<path d="M5 12h14"/>', 'stroke-width="2.2"'),
+    close: svg(15.5, '<path d="M6 6l12 12M18 6L6 18"/>', 'stroke-width="2.2"'),
+    chevron: svg(13, '<path d="M6 9l6 6 6-6"/>', 'stroke-width="2.4"'),
+    pin: svg(17, '<path d="M12 17v5"/><path class="pin-body" d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76z"/>', 'stroke-width="1.9"'),
+    raw: svg(17, '<path d="M5 8.5h14m0 0l-3.5-3.5M19 8.5l-3.5 3.5"/><path d="M19 15.5H5m0 0l3.5-3.5M5 15.5l3.5 3.5"/>', 'stroke-width="2"'),
+    copy: svg(16.5, '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 'stroke-width="1.9"'),
+    add: svg(17, '<path d="M4 7.5V17a2 2 0 0 0 2 2h9.5"/><rect x="7.5" y="4" width="12.5" height="11.5" rx="2"/><path d="M13.75 7.25v5M11.25 9.75h5"/>', 'stroke-width="1.9"'),
+    del: svg(16.5, '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>', 'stroke-width="1.9"'),
+    prev: svg(16, '<path d="M15 6l-6 6 6 6"/>', 'stroke-width="2.2"'),
+    next: svg(16, '<path d="M9 6l6 6-6 6"/>', 'stroke-width="2.2"'),
+    box: svg(16, '<path d="M4 7h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M3 4h18v3H3z"/><path d="M10 12h4"/>', 'stroke-width="2"'),
+};
+
+// ------------------------------------------------------------------ panel state
+
+const PILL_ID = 'reply-vault-pill';
+let curId = null;      // id of the entry shown in the reader
+let rawMode = false;   // reader shows raw text
+let drawerOpen = false;
+let trayOpen = false;
+let pagerNote = '正文可左右滑翻页';
+const $p = sel => document.getElementById(PANEL_ID)?.querySelector(sel);
+
 // ------------------------------------------------------------------ panel
 
 function buildPanel() {
     if (document.getElementById(PANEL_ID)) return;
     const panel = el('div');
     panel.id = PANEL_ID;
-    panel.classList.add('rv-hidden');
+    panel.classList.add('rv-closed');
     panel.innerHTML = `
-        <div class="rv-header">
+    <div class="rv-header">
+        <span class="rv-grip"></span>
+        <div class="rv-title-wrap">
             <span class="rv-title">回复储存库</span>
-            <span class="rv-count"></span>
-            <div class="rv-header-btns">
-                <div class="rv-btn rv-icon rv-font-btn" title="字号 / 行间距">Aa</div>
-                <div class="rv-btn rv-save-now menu_button" title="把最后一楼现有的回复存进来">存当前</div>
-                <div class="rv-btn rv-clear menu_button" title="清空未钉住的条目">清空</div>
-                <div class="rv-btn rv-icon rv-close fa-solid fa-xmark" title="关闭"></div>
+            <span class="rv-count">· 0</span>
+        </div>
+        <div class="rv-hd-pill is-snap" style="--tp:0;">
+            <div class="hd-beam-clip" aria-hidden="true">
+                <div class="hd-beam-glow"><div class="hd-beam-blur"><div class="hd-beam-ring"><div class="hd-beam-spin"></div></div></div></div>
+                <div class="hd-beam-rim"><div class="hd-beam-spin"></div></div>
+            </div>
+            <button type="button" class="rv-hd-edge" title="点击或左滑展开工具" aria-label="展开工具"></button>
+            <div class="rv-hd-tools">
+                <div class="rv-hd-tools-in">
+                    <button type="button" class="rv-sq rv-font-btn" title="字号与行距" aria-label="字号与行距">${ICON.font}</button>
+                    <button type="button" class="rv-sq rv-save-now" title="存当前回复" aria-label="存当前回复">${ICON.save}</button>
+                    <button type="button" class="rv-sq rv-clear" title="清空未钉住条目" aria-label="清空未钉住条目">${ICON.broom}</button>
+                    <span class="rv-hd-sep" aria-hidden="true"></span>
+                </div>
+            </div>
+            <button type="button" class="rv-sq rv-min" title="缩小成胶囊" aria-label="最小化">${ICON.min}</button>
+            <button type="button" class="rv-sq rv-close" title="关闭" aria-label="关闭">${ICON.close}</button>
+        </div>
+    </div>
+
+    <div class="rv-toggles">
+        <button type="button" class="rv-toggle" data-key="anti">防重</button>
+        <button type="button" class="rv-toggle" data-key="dice">🎲走向</button>
+        <button type="button" class="rv-toggle" data-key="override">⚡覆盖</button>
+        <span class="rv-live rv-hidden"><i class="rv-dot"></i>生成中</span>
+    </div>
+
+    <div class="rv-fontbox rv-hidden">
+        <label>字号 <input type="range" class="rv-font-size" min="11" max="26" step="1"><span class="rv-font-size-val"></span></label>
+        <label>行距 <input type="range" class="rv-line-height" min="1.2" max="2.4" step="0.05"><span class="rv-line-height-val"></span></label>
+    </div>
+
+    <button type="button" class="rv-info rv-hidden" aria-expanded="false">
+        <span class="rv-info-txt"></span>${ICON.chevron}
+    </button>
+    <div class="rv-reveal-wrap"><div class="rv-reveal"></div></div>
+
+    <div class="rv-stage">
+        <button type="button" class="rv-meta-pill" aria-expanded="false">
+            <i class="rv-pin-mark" aria-hidden="true"></i>
+            <span class="rv-tag"></span>
+            <span class="rv-branch-pill"></span>
+            <span class="rv-sub"></span>
+        </button>
+        <div class="rv-drawer">
+            <div class="rv-drawer-inner">
+                <div class="rv-act-row">
+                    <button type="button" class="rv-act-btn" data-act="pin" title="钉住置顶" aria-label="钉住置顶">${ICON.pin}</button>
+                    <button type="button" class="rv-act-btn" data-act="raw" title="切换原文 / 渲染" aria-label="切换原文">${ICON.raw}</button>
+                    <button type="button" class="rv-act-btn" data-act="copy" title="复制内容" aria-label="复制">${ICON.copy}</button>
+                    <button type="button" class="rv-act-btn rv-add" data-act="add" title="添加为 swipe 分支" aria-label="添加为swipe">${ICON.add}</button>
+                    <button type="button" class="rv-act-btn" data-act="del" title="删除当前回复" aria-label="删除">${ICON.del}</button>
+                    <span class="rv-act-hint"></span>
+                </div>
+                <button type="button" class="rv-drawer-handle" title="上推或点击收回" aria-label="收回操作栏"></button>
             </div>
         </div>
-        <div class="rv-toggles">
-            <div class="rv-toggle" data-key="anti">防重</div>
-            <div class="rv-toggle" data-key="dice">🎲骰</div>
-            <div class="rv-toggle" data-key="override">⚡覆盖</div>
-            <div class="rv-live rv-hidden"><span class="rv-dot"></span>生成中</div>
+        <div class="rv-reader-wrap">
+            <div class="rv-reader"></div>
+            <div class="rv-reader-veil" title="点击收回上方操作栏"></div>
         </div>
-        <div class="rv-fontbox rv-hidden">
-            <label>字号 <input type="range" class="rv-font-size" min="11" max="26" step="1"><span class="rv-font-size-val"></span></label>
-            <label>行距 <input type="range" class="rv-line-height" min="1.1" max="2.6" step="0.1"><span class="rv-line-height-val"></span></label>
+    </div>
+
+    <div class="rv-pager">
+        <button type="button" class="rv-pg-btn rv-pg-prev" aria-label="上一条">${ICON.prev}</button>
+        <div class="rv-pg-mid">
+            <div class="rv-pips"></div>
+            <div class="rv-pg-num"></div>
         </div>
-        <div class="rv-info rv-hidden"></div>
-        <div class="rv-reveal rv-hidden"></div>
-        <div class="rv-list"></div>
-        <div class="rv-rs rv-rs-l" data-dir="l"></div>
-        <div class="rv-rs rv-rs-r" data-dir="r"></div>
-        <div class="rv-rs rv-rs-b" data-dir="b"></div>
-        <div class="rv-rs rv-rs-bl" data-dir="bl"></div>
-        <div class="rv-rs rv-rs-br" data-dir="br"></div>
-    `;
+        <button type="button" class="rv-pg-btn rv-pg-next" aria-label="下一条">${ICON.next}</button>
+    </div>
+
+    <div class="rv-rs rv-rs-l" data-dir="l"></div>
+    <div class="rv-rs rv-rs-r" data-dir="r"></div>
+    <div class="rv-rs rv-rs-b" data-dir="b"></div>
+    <div class="rv-rs rv-rs-bl" data-dir="bl"></div>
+    <div class="rv-rs rv-rs-br" data-dir="br"></div>`;
     document.body.appendChild(panel);
 
+    // minimized bookmark pill
+    const pill = el('button', 'rv-pill');
+    pill.id = PILL_ID;
+    pill.type = 'button';
+    pill.innerHTML = `${ICON.box}<span>回复储存库</span>`;
+    pill.addEventListener('click', () => { setMinimized(false); togglePanel(true); });
+    document.body.appendChild(pill);
+
     const q = sel => panel.querySelector(sel);
+
+    // header buttons
     q('.rv-close').addEventListener('click', () => togglePanel(false));
+    q('.rv-min').addEventListener('click', () => setMinimized(true));
     q('.rv-save-now').addEventListener('click', saveCurrentManually);
     q('.rv-clear').addEventListener('click', () => {
         const v = vault();
         if (!v) return;
         const n = v.entries.filter(e => !e.pinned).length;
-        if (!n) return;
+        if (!n) return toastr.info('没有未钉住的条目。');
         if (!confirm(`清空本聊天 ${n} 条未钉住的储存？`)) return;
         v.entries = v.entries.filter(e => e.pinned);
         saveVault();
+        pagerNote = '已清空未钉住条目';
+        curId = null;
         renderList();
     });
-    q('.rv-font-btn').addEventListener('click', () => q('.rv-fontbox').classList.toggle('rv-hidden'));
+    q('.rv-font-btn').addEventListener('click', (e) => {
+        const on = e.currentTarget.classList.toggle('is-on');
+        q('.rv-fontbox').classList.toggle('rv-hidden', !on);
+    });
 
+    // quick toggles
     for (const t of panel.querySelectorAll('.rv-toggle')) {
         t.addEventListener('click', () => {
             const s = settings();
-            const key = t.dataset.key;
-            s[key].enabled = !s[key].enabled;
+            s[t.dataset.key].enabled = !s[t.dataset.key].enabled;
             saveSettings();
             syncToggles();
             syncSettingsForm();
         });
     }
 
+    // "本轮" line
     q('.rv-info').addEventListener('click', () => {
         revealOpen = !revealOpen;
         renderInfo();
@@ -706,16 +823,20 @@ function buildPanel() {
     const fs = q('.rv-font-size');
     const lh = q('.rv-line-height');
     fs.value = ui.fontSize ?? 15;
-    lh.value = ui.lineHeight ?? 1.6;
+    lh.value = ui.lineHeight ?? 1.65;
     const applyFont = () => {
         panel.style.setProperty('--rv-font-size', `${fs.value}px`);
         panel.style.setProperty('--rv-line-height', String(lh.value));
         q('.rv-font-size-val').textContent = `${fs.value}px`;
-        q('.rv-line-height-val').textContent = Number(lh.value).toFixed(1);
+        q('.rv-line-height-val').textContent = Number(lh.value).toFixed(2);
     };
     fs.addEventListener('input', () => { applyFont(); setUiState({ fontSize: Number(fs.value) }); });
     lh.addEventListener('input', () => { applyFont(); setUiState({ lineHeight: Number(lh.value) }); });
     applyFont();
+
+    bindTray(panel);
+    bindDrawer(panel);
+    bindPager(panel);
 
     makeDraggable(panel, q('.rv-header'));
     for (const h of panel.querySelectorAll('.rv-rs')) makeResizable(panel, h);
@@ -723,15 +844,285 @@ function buildPanel() {
     syncToggles();
 }
 
+// ---------- header tray (left 1/3 beam pill that extends to the left)
+
+function bindTray(panel) {
+    const hdPill = panel.querySelector('.rv-hd-pill');
+    const flash = () => {
+        hdPill.classList.remove('anim-once');
+        void hdPill.offsetWidth;
+        hdPill.classList.add('anim-once');
+        clearTimeout(hdPill._bt);
+        hdPill._bt = setTimeout(() => hdPill.classList.remove('anim-once'), 1000);
+    };
+    const setTray = (open) => {
+        const changed = trayOpen !== open;
+        trayOpen = open;
+        hdPill.classList.add('is-snap');
+        hdPill.classList.toggle('is-open', open);
+        hdPill.style.setProperty('--tp', open ? '1' : '0');
+        if (changed && open) flash();
+        if (!open) {
+            panel.querySelector('.rv-fontbox').classList.add('rv-hidden');
+            panel.querySelector('.rv-font-btn').classList.remove('is-on');
+        }
+    };
+    panel.querySelector('.rv-hd-edge').addEventListener('click', () => setTray(true));
+
+    let tg = null;
+    hdPill.addEventListener('pointerdown', (e) => {
+        if (e.button) return;
+        tg = { id: e.pointerId, sx: e.clientX, lx: e.clientX, lt: performance.now(), vx: 0, moved: false, sp: trayOpen ? 1 : 0 };
+    });
+    hdPill.addEventListener('pointermove', (e) => {
+        if (!tg || e.pointerId !== tg.id) return;
+        const dx = e.clientX - tg.sx;
+        if (!tg.moved && Math.abs(dx) < 8) return;
+        if (!tg.moved) {
+            tg.moved = true;
+            try { hdPill.setPointerCapture(e.pointerId); } catch { /* noop */ }
+            hdPill.classList.remove('is-snap');
+        }
+        const now = performance.now();
+        tg.vx = (e.clientX - tg.lx) / Math.max(1, now - tg.lt);
+        tg.lx = e.clientX;
+        tg.lt = now;
+        const p = Math.max(0, Math.min(1.08, tg.sp - dx / 116));
+        hdPill.style.setProperty('--tp', p.toFixed(3));
+    });
+    const end = (e) => {
+        if (!tg || e.pointerId !== tg.id) return;
+        const d = tg;
+        tg = null;
+        if (!d.moved) return;
+        hdPill._swallow = true;
+        setTimeout(() => { hdPill._swallow = false; }, 80);
+        const p = parseFloat(hdPill.style.getPropertyValue('--tp')) || 0;
+        setTray(d.vx < -0.25 ? true : d.vx > 0.25 ? false : (d.sp ? p > 0.65 : p > 0.32));
+    };
+    hdPill.addEventListener('pointerup', end);
+    hdPill.addEventListener('pointercancel', end);
+    // a swipe on the pill must not also click the button under the finger
+    hdPill.addEventListener('click', (e) => { if (hdPill._swallow) { e.stopPropagation(); e.preventDefault(); } }, true);
+}
+
+// ---------- meta pill pull-down drawer
+
+function setDrawerOpen(open, anim = true) {
+    const drawer = $p('.rv-drawer');
+    if (!drawer) return;
+    const inner = $p('.rv-drawer-inner');
+    const wrap = $p('.rv-reader-wrap');
+    const meta = $p('.rv-meta-pill');
+    drawerOpen = open;
+    const fullH = inner.scrollHeight + 6;
+    if (!open && drawer.style.height === 'auto') {
+        drawer.style.height = `${drawer.offsetHeight}px`;
+        void drawer.offsetHeight;
+    }
+    drawer.classList.toggle('is-anim', anim);
+    wrap.classList.toggle('is-anim', anim);
+    meta.classList.toggle('is-open', open);
+    meta.setAttribute('aria-expanded', String(open));
+    wrap.classList.toggle('is-dimmed', open);
+    applyDrawerP(open ? 1 : 0, open ? fullH : 0);
+    if (!open) $p('.rv-act-hint').textContent = '';
+    clearTimeout(drawer._autoT);
+    if (open) drawer._autoT = setTimeout(() => { if (drawerOpen && !drawer._drag) drawer.style.height = 'auto'; }, anim ? 440 : 0);
+}
+
+function applyDrawerP(p, px) {
+    const c = Math.max(0, Math.min(1, p));
+    $p('.rv-drawer').style.height = `${Math.max(0, px)}px`;
+    $p('.rv-drawer-inner').style.setProperty('--p', c.toFixed(3));
+    $p('.rv-reader-wrap').style.setProperty('--dim', c.toFixed(3));
+}
+
+function bindDrawer(panel) {
+    const drawer = panel.querySelector('.rv-drawer');
+    const inner = panel.querySelector('.rv-drawer-inner');
+    const wrap = panel.querySelector('.rv-reader-wrap');
+    const bindPull = (node) => {
+        node.addEventListener('pointerdown', (e) => {
+            if (e.button || !sortedEntries().length) return;
+            clearTimeout(drawer._autoT);
+            try { node.setPointerCapture(e.pointerId); } catch { /* noop */ }
+            const fullH = inner.scrollHeight + 6;
+            const startH = drawerOpen ? drawer.offsetHeight : 0;
+            drawer.style.height = `${startH}px`;
+            drawer.classList.remove('is-anim');
+            wrap.classList.remove('is-anim');
+            drawer._drag = { id: e.pointerId, sy: e.clientY, ly: e.clientY, lt: performance.now(), vy: 0, startH, fullH, moved: false };
+        });
+        node.addEventListener('pointermove', (e) => {
+            const d = drawer._drag;
+            if (!d || e.pointerId !== d.id) return;
+            const dy = e.clientY - d.sy;
+            if (Math.abs(dy) > 5) d.moved = true;
+            if (!d.moved) return;
+            const now = performance.now();
+            d.vy = (e.clientY - d.ly) / Math.max(1, now - d.lt);
+            d.ly = e.clientY;
+            d.lt = now;
+            const raw = d.startH + dy;
+            const vis = raw > d.fullH ? d.fullH + (raw - d.fullH) * 0.22 : Math.max(0, raw);
+            applyDrawerP(vis / Math.max(1, d.fullH), vis);
+        });
+        const finish = (e) => {
+            const d = drawer._drag;
+            if (!d || e.pointerId !== d.id) return;
+            drawer._drag = null;
+            if (!d.moved) return setDrawerOpen(!drawerOpen, true);
+            const p = drawer.offsetHeight / Math.max(1, d.fullH);
+            setDrawerOpen(d.vy > 0.35 ? true : d.vy < -0.35 ? false : (drawerOpen ? p > 0.68 : p > 0.32), true);
+        };
+        node.addEventListener('pointerup', finish);
+        node.addEventListener('pointercancel', finish);
+    };
+    bindPull(panel.querySelector('.rv-meta-pill'));
+    bindPull(panel.querySelector('.rv-drawer-handle'));
+    panel.querySelector('.rv-reader-veil').addEventListener('click', () => setDrawerOpen(false, true));
+
+    panel.querySelector('.rv-act-row').addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-act]');
+        const entry = currentEntry();
+        if (!b || !entry) return;
+        const hint = panel.querySelector('.rv-act-hint');
+        switch (b.dataset.act) {
+            case 'pin':
+                entry.pinned = !entry.pinned;
+                saveVault();
+                hint.textContent = entry.pinned ? '已钉住' : '已取消钉住';
+                renderList({ keepDrawer: true });
+                break;
+            case 'raw':
+                rawMode = !rawMode;
+                hint.textContent = rawMode ? '原文视图' : '渲染视图';
+                renderList({ keepDrawer: true });
+                break;
+            case 'copy':
+                hint.textContent = (await copyText(entry.text)) ? '已复制 ✓' : '复制失败，切原文后长按选择';
+                break;
+            case 'add':
+                if (await addAsSwipe(entry.text)) hint.textContent = '已加为 swipe ✓';
+                break;
+            case 'del': {
+                const v = vault();
+                if (!v) return;
+                const list = sortedEntries();
+                const i = list.findIndex(x => x.id === entry.id);
+                v.entries = v.entries.filter(x => x.id !== entry.id);
+                saveVault();
+                curId = (list[i + 1] ?? list[i - 1])?.id ?? null;
+                pagerNote = '已删除该条';
+                setDrawerOpen(false, true);
+                renderList();
+                break;
+            }
+        }
+    });
+}
+
+// ---------- reader paging (pager buttons, pips, horizontal swipe)
+
+function currentEntry() {
+    const list = sortedEntries();
+    return list.find(e => e.id === curId) ?? list[0] ?? null;
+}
+
+function goPage(newIdx, dir) {
+    const list = sortedEntries();
+    if (!list[newIdx]) return;
+    curId = list[newIdx].id;
+    rawMode = false;
+    setDrawerOpen(false, true);
+    const reader = $p('.rv-reader');
+    reader.scrollTop = 0;
+    renderList({ keepDrawer: true });
+    if (dir) {
+        reader.classList.remove('anim-next', 'anim-prev', 'is-snap');
+        void reader.offsetWidth;
+        reader.classList.add(dir === 'next' ? 'anim-next' : 'anim-prev');
+    }
+}
+
+function curIndex() {
+    const list = sortedEntries();
+    const i = list.findIndex(e => e.id === curId);
+    return i < 0 ? 0 : i;
+}
+
+function bindPager(panel) {
+    const reader = panel.querySelector('.rv-reader');
+    panel.querySelector('.rv-pg-prev').addEventListener('click', () => { const i = curIndex(); if (i > 0) goPage(i - 1, 'prev'); });
+    panel.querySelector('.rv-pg-next').addEventListener('click', () => { const i = curIndex(); if (i < sortedEntries().length - 1) goPage(i + 1, 'next'); });
+    panel.querySelector('.rv-pips').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-go]');
+        if (!b) return;
+        const n = Number(b.dataset.go);
+        const i = curIndex();
+        if (n !== i) goPage(n, n > i ? 'next' : 'prev');
+    });
+
+    let sw = null;
+    reader.addEventListener('pointerdown', (e) => {
+        if (e.button || drawerOpen || sortedEntries().length <= 1) return;
+        if (window.getSelection()?.toString()) return; // selecting text: never flip
+        sw = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, lt: performance.now(), vx: 0, axis: null };
+    });
+    reader.addEventListener('pointermove', (e) => {
+        if (!sw || e.pointerId !== sw.id) return;
+        const dx = e.clientX - sw.sx;
+        const dy = e.clientY - sw.sy;
+        if (!sw.axis) {
+            if (Math.hypot(dx, dy) < 10) return;
+            if (window.getSelection()?.toString()) { sw = null; return; }
+            if (Math.abs(dx) > Math.abs(dy) * 1.25) {
+                sw.axis = 'x';
+                try { reader.setPointerCapture(e.pointerId); } catch { /* noop */ }
+                reader.classList.remove('is-snap', 'anim-next', 'anim-prev');
+            } else {
+                sw.axis = 'y';
+                return;
+            }
+        }
+        if (sw.axis !== 'x') return;
+        const now = performance.now();
+        sw.vx = (e.clientX - sw.lx) / Math.max(1, now - sw.lt);
+        sw.lx = e.clientX;
+        sw.lt = now;
+        const i = curIndex();
+        const atEdge = (dx > 0 && i === 0) || (dx < 0 && i === sortedEntries().length - 1);
+        reader.style.transform = `translateX(${(atEdge ? dx * 0.22 : dx * 0.55).toFixed(1)}px)`;
+    });
+    const end = (e) => {
+        if (!sw || e.pointerId !== sw.id) return;
+        const d = sw;
+        sw = null;
+        if (d.axis !== 'x') return;
+        const dx = e.clientX - d.sx;
+        reader.style.transform = '';
+        const i = curIndex();
+        const n = sortedEntries().length;
+        if ((dx < -46 || d.vx < -0.38) && i < n - 1) goPage(i + 1, 'next');
+        else if ((dx > 46 || d.vx > 0.38) && i > 0) goPage(i - 1, 'prev');
+        else reader.classList.add('is-snap');
+    };
+    reader.addEventListener('pointerup', end);
+    reader.addEventListener('pointercancel', end);
+}
+
+// ---------- geometry: symmetric margins, drag & resize
+
 function clampGeometry(g) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const minW = Math.min(260, vw - EDGE - 4);
-    const minH = 180;
-    const width = Math.max(minW, Math.min(g.width, vw - EDGE - 4));
-    const height = Math.max(minH, Math.min(g.height, vh - 8));
-    const left = Math.max(EDGE, Math.min(g.left, vw - width - 4));
-    const top = Math.max(4, Math.min(g.top, vh - 48));
+    const maxW = vw - EDGE * 2; // symmetric left/right margins at full width
+    const minW = Math.min(280, maxW);
+    const width = Math.max(minW, Math.min(g.width, maxW));
+    const height = Math.max(240, Math.min(g.height, vh - 16));
+    const left = Math.max(EDGE, Math.min(g.left, vw - EDGE - width));
+    const top = Math.max(8, Math.min(g.top, vh - 60));
     return { left, top, width, height };
 }
 
@@ -747,14 +1138,13 @@ function applyGeometry(panel, g) {
 function defaultGeometry() {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const width = Math.min(460, vw - EDGE - 8);
-    return { left: vw - width - 8, top: 60, width, height: Math.min(Math.round(vh * 0.6), 640) };
+    const width = Math.min(420, vw - EDGE * 2);
+    return { left: vw - EDGE - width, top: 56, width, height: Math.min(Math.round(vh * 0.72), 660) };
 }
 
 function restoreGeometry(panel) {
     const ui = uiState();
-    const g = ui.geometry && typeof ui.geometry.left === 'number' ? ui.geometry : defaultGeometry();
-    applyGeometry(panel, g);
+    applyGeometry(panel, ui.geometry && typeof ui.geometry.left === 'number' ? ui.geometry : defaultGeometry());
 }
 
 function currentGeometry(panel) {
@@ -765,7 +1155,7 @@ function currentGeometry(panel) {
 function makeDraggable(panel, handle) {
     let start = null;
     handle.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.rv-btn, input')) return;
+        if (e.button || e.target.closest('.rv-hd-pill, button, input')) return;
         e.preventDefault();
         start = { x: e.clientX, y: e.clientY, g: currentGeometry(panel) };
         try { handle.setPointerCapture(e.pointerId); } catch { /* synthetic / stale pointer */ }
@@ -805,7 +1195,7 @@ function makeResizable(panel, handle) {
             g.left = Math.max(EDGE, g.left + dx);
             g.width = right - g.left;
         }
-        if (dir.includes('r')) g.width = start.g.width + dx;
+        if (dir.includes('r')) g.width = Math.min(start.g.width + dx, window.innerWidth - EDGE - g.left);
         if (dir.includes('b')) g.height = start.g.height + dy;
         applyGeometry(panel, g);
     });
@@ -818,6 +1208,8 @@ function makeResizable(panel, handle) {
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
 }
+
+// ---------- rendering
 
 function syncToggles() {
     const panel = document.getElementById(PANEL_ID);
@@ -832,10 +1224,10 @@ function renderInfo() {
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
     const info = panel.querySelector('.rv-info');
-    const reveal = panel.querySelector('.rv-reveal');
+    const wrap = panel.querySelector('.rv-reveal-wrap');
     if (!lastRoll) {
         info.classList.add('rv-hidden');
-        reveal.classList.add('rv-hidden');
+        wrap.classList.remove('is-open');
         return;
     }
     const bits = [];
@@ -846,94 +1238,97 @@ function renderInfo() {
             : `🎲 ${lastRoll.cards.map(c => c.split('：')[1]?.split('（')[0] ?? c).join(' / ')}`);
     }
     if (lastRoll.override) bits.push('⚡覆盖');
-    info.textContent = `本轮：${bits.join(' · ') || '无注入'} ${revealOpen ? '▴' : '▾'}`;
+    info.querySelector('.rv-info-txt').textContent = `本轮：${bits.join(' · ') || '无注入'}`;
     info.classList.remove('rv-hidden');
-    reveal.classList.toggle('rv-hidden', !revealOpen);
-    if (revealOpen) {
-        reveal.textContent = lastRoll.text || '（本轮只有参数覆盖，没有注入文本）';
-    }
+    info.classList.toggle('is-open', revealOpen);
+    info.setAttribute('aria-expanded', String(revealOpen));
+    wrap.classList.toggle('is-open', revealOpen);
+    if (revealOpen) wrap.querySelector('.rv-reveal').textContent = lastRoll.text || '（本轮只有参数覆盖，没有注入文本）';
 }
 
-function renderList() {
+function renderPips(list, idx) {
+    const box = $p('.rv-pips');
+    const MAX = 11;
+    let from = 0;
+    let to = list.length;
+    if (list.length > MAX) {
+        from = Math.max(0, Math.min(idx - Math.floor(MAX / 2), list.length - MAX));
+        to = from + MAX;
+    }
+    box.replaceChildren(...list.slice(from, to).map((it, k) => {
+        const i = from + k;
+        const b = el('button', `rv-pip${i === idx ? ' is-cur' : ''}${it.pinned ? ' is-pinned' : ''}`);
+        b.type = 'button';
+        b.dataset.go = String(i);
+        b.setAttribute('aria-label', `第 ${i + 1} 条`);
+        return b;
+    }));
+}
+
+function renderList({ keepDrawer = false } = {}) {
     const panel = document.getElementById(PANEL_ID);
-    if (!panel || panel.classList.contains('rv-hidden')) return;
-    const listEl = panel.querySelector('.rv-list');
+    if (!panel || panel.classList.contains('rv-closed')) return;
+    if (!keepDrawer && drawerOpen) setDrawerOpen(false, false);
+
     const v = vault();
     const list = sortedEntries();
-    panel.querySelector('.rv-count').textContent = `(${list.length})`;
-    listEl.replaceChildren();
+    const reader = panel.querySelector('.rv-reader');
+    const meta = panel.querySelector('.rv-meta-pill');
+    const tag = panel.querySelector('.rv-tag');
+    const prev = panel.querySelector('.rv-pg-prev');
+    const next = panel.querySelector('.rv-pg-next');
+    panel.querySelector('.rv-count').textContent = `· ${list.length}`;
 
-    if (!v) {
-        listEl.appendChild(el('div', 'rv-empty', '先打开一个聊天。'));
-        return;
-    }
     if (!list.length) {
-        listEl.appendChild(el('div', 'rv-empty', '还没有储存。点 swipe → 或 重roll 时，当前楼层的回复会自动存到这里；下一楼的新回复完成后，旧楼层未钉住的条目会自动清掉。'));
+        curId = null;
+        meta.classList.remove('is-pinned');
+        meta.classList.add('is-empty');
+        tag.className = 'rv-tag rv-tag-manual';
+        tag.textContent = '空';
+        panel.querySelector('.rv-branch-pill').replaceChildren();
+        panel.querySelector('.rv-sub').textContent = v ? '暂无储存回复' : '先打开一个聊天';
+        reader.className = 'rv-reader';
+        reader.replaceChildren(el('div', 'rv-empty', v
+            ? '储存库空空如也。点 swipe → 或 重roll 时会自动存入当前楼层的回复；也可以左滑右上胶囊，点「存当前」。'
+            : '先打开一个聊天。'));
+        panel.querySelector('.rv-pips').replaceChildren();
+        panel.querySelector('.rv-pg-num').textContent = '0 / 0';
+        prev.disabled = next.disabled = true;
         return;
     }
-    const currentFloor = lastBotMessage();
 
-    for (const entry of list) {
-        const item = el('div', 'rv-item');
-        if (entry.pinned) item.classList.add('rv-pinned');
-        const stale = !currentFloor || entry.mesId !== currentFloor.mesId || entry.anchor !== anchorOf(currentFloor.mesId);
-        if (stale) item.classList.add('rv-other-floor');
+    let idx = list.findIndex(e => e.id === curId);
+    if (idx < 0) idx = 0;
+    const entry = list[idx];
+    curId = entry.id;
 
-        const meta = el('div', 'rv-meta');
-        meta.appendChild(el('span', `rv-tag rv-tag-${entry.source}`, SOURCE_LABEL[entry.source] || entry.source));
-        meta.appendChild(el('span', 'rv-sub', `#${entry.mesId} · ${fmtTime(entry.time)} · ${entry.text.length}字`));
+    meta.classList.remove('is-empty');
+    meta.classList.toggle('is-pinned', !!entry.pinned);
+    tag.className = `rv-tag rv-tag-${entry.source}`;
+    tag.textContent = SOURCE_LABEL[entry.source] || entry.source;
+    const branch = branchOf(entry);
+    const bp = panel.querySelector('.rv-branch-pill');
+    bp.replaceChildren(document.createTextNode(`#${entry.mesId}`));
+    if (branch) bp.appendChild(el('em', '', `分支 ${branch}`));
+    panel.querySelector('.rv-sub').textContent = `${fmtTime(entry.time)} · ${entry.text.length}字`;
+    panel.querySelector('[data-act="pin"]').classList.toggle('is-on', !!entry.pinned);
+    panel.querySelector('[data-act="raw"]').classList.toggle('is-on', rawMode);
 
-        const btns = el('div', 'rv-item-btns');
-        const bPin = el('div', `rv-btn rv-icon rv-pin fa-solid fa-thumbtack${entry.pinned ? ' rv-on' : ''}`);
-        bPin.title = entry.pinned ? '取消钉住' : '钉住（置顶，不会被自动清掉）';
-        const bRaw = el('div', 'rv-btn rv-icon rv-raw', rawView.has(entry.id) ? '渲染' : '原文');
-        bRaw.title = '切换 渲染 / 原文';
-        const bCopy = el('div', 'rv-btn menu_button', '复制');
-        const bAdd = el('div', 'rv-btn menu_button rv-add', '添加为swipe');
-        const bDel = el('div', 'rv-btn rv-icon rv-del fa-solid fa-trash-can');
-        bDel.title = '删除';
-        btns.append(bPin, bRaw, bCopy, bAdd, bDel);
-        meta.appendChild(btns);
+    const floor = lastBotMessage();
+    const stale = !floor || entry.mesId !== floor.mesId || entry.anchor !== anchorOf(floor.mesId);
+    reader.className = `rv-reader${stale ? ' is-stale' : ''}${rawMode ? ' is-raw' : ' mes_text'}`;
+    reader.replaceChildren();
+    if (stale) reader.appendChild(el('div', 'rv-stale-tip', '旧楼层样本（非当前最新楼）'));
+    const body = el('div', 'rv-body');
+    if (rawMode) body.textContent = entry.text;
+    else renderFormatted(body, entry);
+    reader.appendChild(body);
 
-        const body = el('div', 'rv-text');
-        if (rawView.has(entry.id)) {
-            body.classList.add('rv-raw-text');
-            body.textContent = entry.text;
-        } else {
-            body.classList.add('mes_text');
-            renderFormatted(body, entry);
-        }
-        body.addEventListener('click', (e) => {
-            if (e.target.closest('a, button, summary, details')) return;
-            if (window.getSelection()?.toString()) return; // don't collapse while selecting text
-            item.classList.toggle('rv-expanded');
-        });
-
-        bPin.addEventListener('click', () => {
-            entry.pinned = !entry.pinned;
-            saveVault();
-            renderList();
-        });
-        bRaw.addEventListener('click', () => {
-            rawView.has(entry.id) ? rawView.delete(entry.id) : rawView.add(entry.id);
-            renderList();
-        });
-        bCopy.addEventListener('click', async () => {
-            const ok = await copyText(entry.text);
-            ok ? toastr.success('已复制') : toastr.error('复制失败：切到「原文」后长按手动选择');
-        });
-        bAdd.addEventListener('click', () => addAsSwipe(entry.text));
-        bDel.addEventListener('click', () => {
-            const vv = vault();
-            if (!vv) return;
-            vv.entries = vv.entries.filter(e => e.id !== entry.id);
-            saveVault();
-            renderList();
-        });
-
-        item.append(meta, body);
-        listEl.appendChild(item);
-    }
+    renderPips(list, idx);
+    const num = panel.querySelector('.rv-pg-num');
+    num.replaceChildren(el('b', '', String(idx + 1)), document.createTextNode(` / ${list.length} · ${pagerNote}`));
+    prev.disabled = idx === 0;
+    next.disabled = idx === list.length - 1;
 }
 
 function updateGenUI() {
@@ -944,18 +1339,38 @@ function updateGenUI() {
     panel.querySelector('.rv-live').classList.toggle('rv-hidden', !gen);
 }
 
+function setMinimized(min) {
+    buildPanel();
+    const panel = document.getElementById(PANEL_ID);
+    const pill = document.getElementById(PILL_ID);
+    if (min) {
+        const g = panel.classList.contains('rv-closed') ? (uiState().geometry ?? defaultGeometry()) : currentGeometry(panel);
+        pill.style.left = `${Math.max(EDGE, g.left)}px`;
+        pill.style.top = `${Math.max(8, g.top)}px`;
+        panel.classList.add('rv-closed');
+    }
+    pill.classList.toggle('open', min);
+    setUiState({ minimized: min });
+    updateFab();
+}
+
 function togglePanel(force) {
     buildPanel();
     const panel = document.getElementById(PANEL_ID);
-    const show = force ?? panel.classList.contains('rv-hidden');
-    panel.classList.toggle('rv-hidden', !show);
+    const show = force ?? panel.classList.contains('rv-closed');
+    panel.classList.toggle('rv-closed', !show);
     if (show) {
+        document.getElementById(PILL_ID)?.classList.remove('open');
+        setUiState({ minimized: false });
         restoreGeometry(panel);
         renderList();
         renderInfo();
         updateGenUI();
         syncToggles();
+    } else {
+        setDrawerOpen(false, false);
     }
+    updateFab();
 }
 
 function buildFab() {
@@ -970,7 +1385,9 @@ function buildFab() {
 
 function updateFab() {
     const fab = document.getElementById(FAB_ID);
-    if (fab) fab.classList.toggle('rv-hidden', !settings().showFab);
+    if (!fab) return;
+    const minimized = document.getElementById(PILL_ID)?.classList.contains('open');
+    fab.classList.toggle('rv-hidden', !settings().showFab || !!minimized);
 }
 
 function buildWandItem() {
@@ -1227,6 +1644,7 @@ function registerCommand() {
     buildWandItem();
     buildSettings();
     registerCommand();
+    if (uiState().minimized) setMinimized(true);
 
     eventSource.on(eventTypes.GENERATION_STARTED, onGenerationStarted);
     eventSource.on(eventTypes.GENERATION_ENDED, () => onGenerationFinished());
@@ -1234,21 +1652,21 @@ function registerCommand() {
     eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
     eventSource.on(eventTypes.MESSAGE_RECEIVED, onMessageReceived);
     eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
-    eventSource.on(eventTypes.MESSAGE_DELETED, () => renderList());
-    eventSource.on(eventTypes.MESSAGE_SWIPED, () => renderList());
+    eventSource.on(eventTypes.MESSAGE_DELETED, () => renderList({ keepDrawer: true }));
+    eventSource.on(eventTypes.MESSAGE_SWIPED, () => renderList({ keepDrawer: true }));
 
     // iOS: returning from background / bfcache
     const resync = () => {
         if (document.visibilityState !== 'visible') return;
         isGenerating = isGenerating && isGeneratingNow();
         updateGenUI();
-        renderList();
+        renderList({ keepDrawer: true });
     };
     document.addEventListener('visibilitychange', resync);
     window.addEventListener('pageshow', resync);
     window.addEventListener('resize', () => {
         const panel = document.getElementById(PANEL_ID);
-        if (panel && !panel.classList.contains('rv-hidden')) applyGeometry(panel, currentGeometry(panel));
+        if (panel && !panel.classList.contains('rv-closed')) applyGeometry(panel, currentGeometry(panel));
     });
 
     console.log(`[${MODULE}] loaded`);
