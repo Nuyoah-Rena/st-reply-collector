@@ -309,7 +309,6 @@ function storeMessage(mesId, message, source) {
     }
     trimToCap(v);
     curId = null; // page 1
-    pagerNote = '正文可左右滑翻页';
     saveVault();
     renderList();
     return added;
@@ -337,7 +336,7 @@ function cleanupStale() {
     if (trimToCap(v)) changed = true;
     if (changed) {
         saveVault();
-        renderList({ keepDrawer: true });
+        renderList();
     }
 }
 
@@ -354,7 +353,7 @@ function trimNow() {
     const v = vault();
     if (v && trimToCap(v)) {
         saveVault();
-        renderList({ keepDrawer: true });
+        renderList();
     }
 }
 
@@ -863,7 +862,7 @@ function onMessageDeleted() {
         cleanupStale();
         dropStaleNote();
     }
-    renderList({ keepDrawer: true });
+    renderList();
 }
 
 function onChatChanged() {
@@ -874,7 +873,6 @@ function onChatChanged() {
     rawMode = false;
     curId = null;
     noteRun = null;
-    pagerNote = '正文可左右滑翻页';
     migrateV1();
     if (settings().enabled) {
         cleanupStale();
@@ -936,7 +934,6 @@ function saveCurrentManually() {
         return;
     }
     const added = storeMessage(last.mesId, last.message, 'manual');
-    pagerNote = added ? '已存入当前回复' : '已在库中，已跳到该条';
     renderList();
     toastr.info(added ? `已存入 ${added} 条。` : '没有新内容（已存在的已移到顶部）。');
 }
@@ -1010,8 +1007,6 @@ const ICON = {
     copy: svg(16.5, '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 'stroke-width="1.9"'),
     add: svg(17, '<path d="M4 7.5V17a2 2 0 0 0 2 2h9.5"/><rect x="7.5" y="4" width="12.5" height="11.5" rx="2"/><path d="M13.75 7.25v5M11.25 9.75h5"/>', 'stroke-width="1.9"'),
     del: svg(16.5, '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>', 'stroke-width="1.9"'),
-    prev: svg(16, '<path d="M15 6l-6 6 6 6"/>', 'stroke-width="2.2"'),
-    next: svg(16, '<path d="M9 6l6 6-6 6"/>', 'stroke-width="2.2"'),
     gear: svg(18, '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 'stroke-width="1.8"'),
     box: svg(16, '<path d="M4 7h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M3 4h18v3H3z"/><path d="M10 12h4"/>', 'stroke-width="2"'),
 };
@@ -1021,9 +1016,9 @@ const ICON = {
 const PILL_ID = 'reply-vault-pill';
 let curId = null;      // id of the entry shown in the reader
 let rawMode = false;   // reader shows raw text
-let drawerOpen = false;
+let deckOpen = true;
+let scrollGuardUntil = 0;
 let trayOpen = false;
-let pagerNote = '正文可左右滑翻页';
 const $p = sel => document.getElementById(PANEL_ID)?.querySelector(sel);
 
 // ------------------------------------------------------------------ panel
@@ -1060,13 +1055,6 @@ function buildPanel() {
         </div>
     </div>
 
-    <div class="rv-toggles">
-        <button type="button" class="rv-toggle" data-key="anti">防重</button>
-        <button type="button" class="rv-toggle" data-key="dice">🎲走向</button>
-        <button type="button" class="rv-toggle" data-key="override"><span class="rv-emo">⚡️</span>覆盖</button>
-        <button type="button" class="rv-toggle rv-note-btn" aria-expanded="false" title="场外意见 / 纠错：下次 swipe 或重roll 时发给 AI">💬意见<b class="rv-note-left"></b></button>
-        <span class="rv-live rv-hidden"><i class="rv-dot"></i>生成中</span>
-    </div>
     <button type="button" class="rv-off-note rv-hidden">⏸ 插件已关闭：不存库、不注入、不覆盖 · 点这里去开启</button>
 
     <div class="rv-fontbox rv-hidden">
@@ -1074,34 +1062,42 @@ function buildPanel() {
         <label>行距 <input type="range" class="rv-line-height" min="1.2" max="2.4" step="0.05"><span class="rv-line-height-val"></span></label>
     </div>
 
-    <div class="rv-notebox rv-hidden">
-        <textarea class="rv-note-ta" rows="2" placeholder="场外意见 / 纠错，下次 swipe 或重roll 时发给 AI。例：张三的儿子叫张四，不叫李四，别再弄错 NPC 身份。"></textarea>
-        <div class="rv-note-row">
-            <label class="rv-sw" title="保持：本楼最多生效 ${NOTE_KEEP} 次"><input type="checkbox" class="rv-note-keep" aria-label="保持"><i></i></label>
-            <span class="rv-note-hint"></span>
-            <button type="button" class="rv-sq rv-note-clear" title="清空意见" aria-label="清空意见">${ICON.close}</button>
-        </div>
-    </div>
-
-    <button type="button" class="rv-info rv-hidden" aria-expanded="false">
-        <span class="rv-info-txt"></span>${ICON.chevron}
-    </button>
-    <div class="rv-reveal-wrap"><div class="rv-reveal"></div></div>
-
     <div class="rv-settings-view">
         <div class="rv-sv-banner">改完自动保存，下次生成生效；再点右上 ⚙ 返回</div>
         <div class="rv-sv-body"></div>
     </div>
 
     <div class="rv-stage">
-        <button type="button" class="rv-meta-pill" aria-expanded="false">
-            <i class="rv-pin-mark" aria-hidden="true"></i>
-            <span class="rv-tag"></span>
-            <span class="rv-branch-pill"></span>
-            <span class="rv-sub"></span>
-        </button>
-        <div class="rv-drawer">
-            <div class="rv-drawer-inner">
+        <div class="rv-deck is-open">
+            <button type="button" class="rv-meta-pill" aria-expanded="true">
+                <i class="rv-live-dot" aria-hidden="true"></i>
+                <span class="rv-pin-mark" aria-hidden="true">${ICON.pin}</span>
+                <span class="rv-tag"></span>
+                <span class="rv-pill-sep">·</span>
+                <span class="rv-branch-pill"></span>
+                <span class="rv-pill-sep rv-sub-sep">·</span>
+                <span class="rv-sub"></span>
+            </button>
+            <div class="rv-deck-body"><div class="rv-deck-clip"><div class="rv-deck-in">
+                <div class="rv-toggles">
+                    <button type="button" class="rv-toggle" data-key="anti">防重</button>
+                    <button type="button" class="rv-toggle" data-key="dice">🎲走向</button>
+                    <button type="button" class="rv-toggle" data-key="override"><span class="rv-emo">⚡️</span>覆盖</button>
+                    <button type="button" class="rv-toggle rv-note-btn" aria-expanded="false" title="场外意见 / 纠错：下次 swipe 或重roll 时发给 AI">💬意见<b class="rv-note-left"></b></button>
+                    <span class="rv-live rv-hidden"><i class="rv-dot"></i>生成中</span>
+                </div>
+                <div class="rv-notebox rv-hidden">
+                    <textarea class="rv-note-ta" rows="2" placeholder="场外意见 / 纠错，下次 swipe 或重roll 时发给 AI。例：张三的儿子叫张四，不叫李四，别再弄错 NPC 身份。"></textarea>
+                    <div class="rv-note-row">
+                        <label class="rv-sw" title="保持：本楼最多生效 ${NOTE_KEEP} 次"><input type="checkbox" class="rv-note-keep" aria-label="保持"><i></i></label>
+                        <span class="rv-note-hint"></span>
+                        <button type="button" class="rv-sq rv-note-clear" title="清空意见" aria-label="清空意见">${ICON.close}</button>
+                    </div>
+                </div>
+                <button type="button" class="rv-info rv-hidden" aria-expanded="false">
+                    <span class="rv-info-txt"></span>${ICON.chevron}
+                </button>
+                <div class="rv-reveal-wrap"><div class="rv-reveal"></div></div>
                 <div class="rv-act-row">
                     <button type="button" class="rv-act-btn" data-act="pin" title="钉住置顶" aria-label="钉住置顶">${ICON.pin}</button>
                     <button type="button" class="rv-act-btn" data-act="raw" title="切换原文 / 渲染" aria-label="切换原文">${ICON.raw}</button>
@@ -1110,22 +1106,16 @@ function buildPanel() {
                     <button type="button" class="rv-act-btn" data-act="del" title="删除当前回复" aria-label="删除">${ICON.del}</button>
                     <span class="rv-act-hint"></span>
                 </div>
-                <button type="button" class="rv-drawer-handle" title="上推或点击收回" aria-label="收回操作栏"></button>
-            </div>
+                <div class="rv-deck-foot" aria-hidden="true"></div>
+            </div></div></div>
         </div>
         <div class="rv-reader-wrap">
             <div class="rv-reader"></div>
-            <div class="rv-reader-veil" title="点击收回上方操作栏"></div>
         </div>
     </div>
 
     <div class="rv-pager">
-        <button type="button" class="rv-pg-btn rv-pg-prev" aria-label="上一条">${ICON.prev}</button>
-        <div class="rv-pg-mid">
-            <div class="rv-pips"></div>
-            <div class="rv-pg-num"></div>
-        </div>
-        <button type="button" class="rv-pg-btn rv-pg-next" aria-label="下一条">${ICON.next}</button>
+        <div class="rv-pg-pill"><span class="rv-pg-cur">0</span><span class="rv-pg-sep">/</span><span class="rv-pg-tot">0</span></div>
     </div>
 
     <div class="rv-rs rv-rs-l" data-dir="l"></div>
@@ -1157,7 +1147,6 @@ function buildPanel() {
         if (!confirm(`清空本聊天 ${n} 条未钉住的储存？`)) return;
         v.entries = v.entries.filter(e => e.pinned);
         saveVault();
-        pagerNote = '已清空未钉住条目';
         curId = null;
         renderList();
     });
@@ -1210,7 +1199,7 @@ function buildPanel() {
     applyFont();
 
     bindTray(panel);
-    bindDrawer(panel);
+    bindDeck(panel);
     bindPager(panel);
 
     makeDraggable(panel, q('.rv-header'));
@@ -1281,82 +1270,44 @@ function bindTray(panel) {
     hdPill.addEventListener('click', (e) => { if (hdPill._swallow) { e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
-// ---------- meta pill pull-down drawer
+// ---------- meta pill + one-piece deck (toggles, 本轮, item ops)
 
-function setDrawerOpen(open, anim = true) {
-    const drawer = $p('.rv-drawer');
-    if (!drawer) return;
-    const inner = $p('.rv-drawer-inner');
-    const wrap = $p('.rv-reader-wrap');
-    const meta = $p('.rv-meta-pill');
-    drawerOpen = open;
-    const fullH = inner.scrollHeight + 6;
-    if (!open && drawer.style.height === 'auto') {
-        drawer.style.height = `${drawer.offsetHeight}px`;
-        void drawer.offsetHeight;
-    }
-    drawer.classList.toggle('is-anim', anim);
-    wrap.classList.toggle('is-anim', anim);
-    meta.classList.toggle('is-open', open);
-    meta.setAttribute('aria-expanded', String(open));
-    wrap.classList.toggle('is-dimmed', open);
-    applyDrawerP(open ? 1 : 0, open ? fullH : 0);
+/** Opens or folds the deck. It only ever folds by itself; opening is always the user's tap. */
+function setDeckOpen(open) {
+    const deck = $p('.rv-deck');
+    if (!deck || deckOpen === open) return;
+    deckOpen = open;
+    scrollGuardUntil = performance.now() + 380; // the height change must not count as a scroll
+    deck.classList.toggle('is-open', open);
+    $p('.rv-meta-pill').setAttribute('aria-expanded', String(open));
     if (!open) $p('.rv-act-hint').textContent = '';
-    clearTimeout(drawer._autoT);
-    if (open) drawer._autoT = setTimeout(() => { if (drawerOpen && !drawer._drag) drawer.style.height = 'auto'; }, anim ? 440 : 0);
 }
 
-function applyDrawerP(p, px) {
-    const c = Math.max(0, Math.min(1, p));
-    $p('.rv-drawer').style.height = `${Math.max(0, px)}px`;
-    $p('.rv-drawer-inner').style.setProperty('--p', c.toFixed(3));
-    $p('.rv-reader-wrap').style.setProperty('--dim', c.toFixed(3));
-}
+function bindDeck(panel) {
+    const reader = panel.querySelector('.rv-reader');
+    panel.querySelector('.rv-meta-pill').addEventListener('click', () => setDeckOpen(!deckOpen));
 
-function bindDrawer(panel) {
-    const drawer = panel.querySelector('.rv-drawer');
-    const inner = panel.querySelector('.rv-drawer-inner');
-    const wrap = panel.querySelector('.rv-reader-wrap');
-    const bindPull = (node) => {
-        node.addEventListener('pointerdown', (e) => {
-            if (e.button || !sortedEntries().length) return;
-            clearTimeout(drawer._autoT);
-            try { node.setPointerCapture(e.pointerId); } catch { /* noop */ }
-            const fullH = inner.scrollHeight + 6;
-            const startH = drawerOpen ? drawer.offsetHeight : 0;
-            drawer.style.height = `${startH}px`;
-            drawer.classList.remove('is-anim');
-            wrap.classList.remove('is-anim');
-            drawer._drag = { id: e.pointerId, sy: e.clientY, ly: e.clientY, lt: performance.now(), vy: 0, startH, fullH, moved: false };
-        });
-        node.addEventListener('pointermove', (e) => {
-            const d = drawer._drag;
-            if (!d || e.pointerId !== d.id) return;
-            const dy = e.clientY - d.sy;
-            if (Math.abs(dy) > 5) d.moved = true;
-            if (!d.moved) return;
-            const now = performance.now();
-            d.vy = (e.clientY - d.ly) / Math.max(1, now - d.lt);
-            d.ly = e.clientY;
-            d.lt = now;
-            const raw = d.startH + dy;
-            const vis = raw > d.fullH ? d.fullH + (raw - d.fullH) * 0.22 : Math.max(0, raw);
-            applyDrawerP(vis / Math.max(1, d.fullH), vis);
-        });
-        const finish = (e) => {
-            const d = drawer._drag;
-            if (!d || e.pointerId !== d.id) return;
-            drawer._drag = null;
-            if (!d.moved) return setDrawerOpen(!drawerOpen, true);
-            const p = drawer.offsetHeight / Math.max(1, d.fullH);
-            setDrawerOpen(d.vy > 0.35 ? true : d.vy < -0.35 ? false : (drawerOpen ? p > 0.68 : p > 0.32), true);
-        };
-        node.addEventListener('pointerup', finish);
-        node.addEventListener('pointercancel', finish);
-    };
-    bindPull(panel.querySelector('.rv-meta-pill'));
-    bindPull(panel.querySelector('.rv-drawer-handle'));
-    panel.querySelector('.rv-reader-veil').addEventListener('click', () => setDrawerOpen(false, true));
+    // reading on: fold as soon as the text scrolls down (never unfold on the way back up)
+    let lastST = 0;
+    reader.addEventListener('scroll', () => {
+        const st = reader.scrollTop;
+        if (performance.now() >= scrollGuardUntil && deckOpen && st > 22 && st > lastST + 4) setDeckOpen(false);
+        lastST = st;
+    }, { passive: true });
+    reader._resetScroll = () => { scrollGuardUntil = performance.now() + 120; reader.scrollTop = 0; lastST = 0; };
+
+    // short text without a scrollbar: a clear upward finger swipe folds it too
+    let up = null;
+    reader.addEventListener('pointerdown', (e) => { if (!e.button) up = { id: e.pointerId, sx: e.clientX, sy: e.clientY }; });
+    reader.addEventListener('pointermove', (e) => {
+        if (!up || e.pointerId !== up.id) return;
+        const dx = e.clientX - up.sx;
+        const dy = e.clientY - up.sy;
+        if (deckOpen && dy < -42 && Math.abs(dy) > Math.abs(dx) * 1.3 && performance.now() >= scrollGuardUntil) { setDeckOpen(false); up = null; }
+    });
+    const endUp = (e) => { if (up && e.pointerId === up.id) up = null; };
+    reader.addEventListener('pointerup', endUp);
+    reader.addEventListener('pointercancel', endUp);
 
     panel.querySelector('.rv-act-row').addEventListener('click', async (e) => {
         const b = e.target.closest('[data-act]');
@@ -1368,12 +1319,12 @@ function bindDrawer(panel) {
                 entry.pinned = !entry.pinned;
                 saveVault();
                 hint.textContent = entry.pinned ? '已钉住' : '已取消钉住';
-                renderList({ keepDrawer: true });
+                renderList();
                 break;
             case 'raw':
                 rawMode = !rawMode;
                 hint.textContent = rawMode ? '原文视图' : '渲染视图';
-                renderList({ keepDrawer: true });
+                renderList();
                 break;
             case 'copy':
                 hint.textContent = (await copyText(entry.text)) ? '已复制 ✓' : '复制失败，切原文后长按选择';
@@ -1389,16 +1340,15 @@ function bindDrawer(panel) {
                 v.entries = v.entries.filter(x => x.id !== entry.id);
                 saveVault();
                 curId = (list[i + 1] ?? list[i - 1])?.id ?? null;
-                pagerNote = '已删除该条';
-                setDrawerOpen(false, true);
                 renderList();
+                hint.textContent = '已删除该条';
                 break;
             }
         }
     });
 }
 
-// ---------- reader paging (pager buttons, pips, horizontal swipe)
+// ---------- reader paging (horizontal swipe; the bottom pill only shows x / y)
 
 function currentEntry() {
     const list = sortedEntries();
@@ -1410,10 +1360,10 @@ function goPage(newIdx, dir) {
     if (!list[newIdx]) return;
     curId = list[newIdx].id;
     rawMode = false;
-    setDrawerOpen(false, true);
     const reader = $p('.rv-reader');
-    reader.scrollTop = 0;
-    renderList({ keepDrawer: true });
+    $p('.rv-act-hint').textContent = '';
+    renderList();
+    reader._resetScroll?.();
     if (dir) {
         reader.classList.remove('anim-next', 'anim-prev', 'is-snap');
         void reader.offsetWidth;
@@ -1429,19 +1379,10 @@ function curIndex() {
 
 function bindPager(panel) {
     const reader = panel.querySelector('.rv-reader');
-    panel.querySelector('.rv-pg-prev').addEventListener('click', () => { const i = curIndex(); if (i > 0) goPage(i - 1, 'prev'); });
-    panel.querySelector('.rv-pg-next').addEventListener('click', () => { const i = curIndex(); if (i < sortedEntries().length - 1) goPage(i + 1, 'next'); });
-    panel.querySelector('.rv-pips').addEventListener('click', (e) => {
-        const b = e.target.closest('[data-go]');
-        if (!b) return;
-        const n = Number(b.dataset.go);
-        const i = curIndex();
-        if (n !== i) goPage(n, n > i ? 'next' : 'prev');
-    });
 
     let sw = null;
     reader.addEventListener('pointerdown', (e) => {
-        if (e.button || drawerOpen || sortedEntries().length <= 1) return;
+        if (e.button || sortedEntries().length <= 1) return;
         if (window.getSelection()?.toString()) return; // selecting text: never flip
         sw = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, lt: performance.now(), vx: 0, axis: null };
     });
@@ -1696,38 +1637,18 @@ function lastRollBits(reveal) {
     return bits.join(' · ') || '无注入';
 }
 
-function renderPips(list, idx) {
-    const box = $p('.rv-pips');
-    const MAX = 11;
-    let from = 0;
-    let to = list.length;
-    if (list.length > MAX) {
-        from = Math.max(0, Math.min(idx - Math.floor(MAX / 2), list.length - MAX));
-        to = from + MAX;
-    }
-    box.replaceChildren(...list.slice(from, to).map((it, k) => {
-        const i = from + k;
-        const b = el('button', `rv-pip${i === idx ? ' is-cur' : ''}${it.pinned ? ' is-pinned' : ''}`);
-        b.type = 'button';
-        b.dataset.go = String(i);
-        b.setAttribute('aria-label', `第 ${i + 1} 条`);
-        return b;
-    }));
-}
-
-function renderList({ keepDrawer = false } = {}) {
+function renderList() {
     syncBar();
     const panel = document.getElementById(PANEL_ID);
     if (!panel || panel.classList.contains('rv-closed')) return;
-    if (!keepDrawer && drawerOpen) setDrawerOpen(false, false);
 
     const v = vault();
     const list = sortedEntries();
     const reader = panel.querySelector('.rv-reader');
     const meta = panel.querySelector('.rv-meta-pill');
     const tag = panel.querySelector('.rv-tag');
-    const prev = panel.querySelector('.rv-pg-prev');
-    const next = panel.querySelector('.rv-pg-next');
+    const pgCur = panel.querySelector('.rv-pg-cur');
+    const pgTot = panel.querySelector('.rv-pg-tot');
     panel.querySelector('.rv-count').textContent = `· ${list.length}`;
 
     if (!list.length) {
@@ -1736,15 +1657,13 @@ function renderList({ keepDrawer = false } = {}) {
         meta.classList.add('is-empty');
         tag.className = 'rv-tag rv-tag-manual';
         tag.textContent = '空';
-        panel.querySelector('.rv-branch-pill').replaceChildren();
+        panel.querySelector('.rv-branch-pill').textContent = '';
         panel.querySelector('.rv-sub').textContent = v ? '暂无储存回复' : '先打开一个聊天';
         reader.className = 'rv-reader';
         reader.replaceChildren(el('div', 'rv-empty', v
             ? '储存库空空如也。点 swipe → 或 重roll 时会自动存入当前楼层的回复；也可以左滑右上胶囊，点「存当前」。'
             : '先打开一个聊天。'));
-        panel.querySelector('.rv-pips').replaceChildren();
-        panel.querySelector('.rv-pg-num').textContent = '0 / 0';
-        prev.disabled = next.disabled = true;
+        pgCur.textContent = pgTot.textContent = '0';
         return;
     }
 
@@ -1758,9 +1677,7 @@ function renderList({ keepDrawer = false } = {}) {
     tag.className = `rv-tag rv-tag-${entry.source}`;
     tag.textContent = SOURCE_LABEL[entry.source] || entry.source;
     const branch = branchOf(entry);
-    const bp = panel.querySelector('.rv-branch-pill');
-    bp.replaceChildren(document.createTextNode(`#${entry.mesId}`));
-    if (branch) bp.appendChild(el('em', '', `分支 ${branch}`));
+    panel.querySelector('.rv-branch-pill').textContent = branch ? `#${entry.mesId} · 分支 ${branch}` : `#${entry.mesId}`;
     panel.querySelector('.rv-sub').textContent = `${fmtTime(entry.time)} · ${entry.text.length}字`;
     panel.querySelector('[data-act="pin"]').classList.toggle('is-on', !!entry.pinned);
     panel.querySelector('[data-act="raw"]').classList.toggle('is-on', rawMode);
@@ -1775,11 +1692,8 @@ function renderList({ keepDrawer = false } = {}) {
     else renderFormatted(body, entry);
     reader.appendChild(body);
 
-    renderPips(list, idx);
-    const num = panel.querySelector('.rv-pg-num');
-    num.replaceChildren(el('b', '', String(idx + 1)), document.createTextNode(` / ${list.length} · ${pagerNote}`));
-    prev.disabled = idx === 0;
-    next.disabled = idx === list.length - 1;
+    pgCur.textContent = String(idx + 1);
+    pgTot.textContent = String(list.length);
 }
 
 function updateGenUI() {
@@ -1798,7 +1712,6 @@ function setSettingsView(open, tab) {
     const panel = document.getElementById(PANEL_ID);
     const body = panel.querySelector('.rv-sv-body');
     if (open) {
-        if (drawerOpen) setDrawerOpen(false, false);
         body.appendChild(settingsForm);
         syncSettingsForm();
         if (tab) settingsForm._setTab(tab);
@@ -1848,7 +1761,6 @@ function togglePanel(force) {
         syncToggles();
         syncNoteUI(true);
     } else {
-        setDrawerOpen(false, false);
         if (panel.classList.contains('rv-settings-mode')) setSettingsView(false);
     }
     updateFab(); // also syncs the quick bar
@@ -2726,14 +2638,14 @@ function registerCommand() {
     eventSource.on(eventTypes.MESSAGE_RECEIVED, onMessageReceived);
     eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
     eventSource.on(eventTypes.MESSAGE_DELETED, onMessageDeleted);
-    eventSource.on(eventTypes.MESSAGE_SWIPED, () => renderList({ keepDrawer: true }));
+    eventSource.on(eventTypes.MESSAGE_SWIPED, () => renderList());
 
     // iOS: returning from background / bfcache
     const resync = () => {
         if (document.visibilityState !== 'visible') return;
         isGenerating = isGenerating && isGeneratingNow();
         updateGenUI();
-        renderList({ keepDrawer: true });
+        renderList();
     };
     document.addEventListener('visibilitychange', resync);
     window.addEventListener('pageshow', resync);
