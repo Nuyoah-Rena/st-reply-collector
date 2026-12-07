@@ -1706,7 +1706,7 @@ function buildSettings() {
                 ${field('防重复', 'dice.noRepeat', '轮', 'min="0" max="10"')}
             </div>
             <div class="rv-sec-hd">话术模板</div>
-            <div class="rv-hint"><b>{灵感卡}</b> = 抽到的卡片列表（每组最多 1 张）。</div>
+            <div class="rv-hint">用 <b>{灵感卡}</b> 表示本次抽出的卡片列表（每个词池各抽 1 张，AI 至少选用 1 张）。</div>
             ${taBox(104, '<textarea class="rv-ta rv-resizable" data-rv="dice.template" style="height:104px"></textarea>')}
             <div class="rv-sec-hd rv-pools-hd">
                 <span>词池管理</span>
@@ -1716,7 +1716,7 @@ function buildSettings() {
                     <button type="button" class="rv-fa-btn rv-pool-foldall" title="折叠 / 展开全部词池">${SVG.foldAll}</button>
                 </div>
             </div>
-            <div class="rv-hint">点词池标题折叠 / 展开，点铅笔重命名；一行一个，文风写成「作者｜风格特征」。拖动虚线调高（双击复原）。</div>
+            <div class="rv-hint">拉动虚线会自动推开上下内容腾位置（最底下的框会自动上滚页面腾位，双击虚线复原）。</div>
             <div class="rv-pools"></div>
         </section>
 
@@ -1829,9 +1829,65 @@ function buildSettings() {
         renderDepth(next > cur ? 'up' : 'dn');
     });
 
-    // ---- resizable text boxes (dashed bottom grip), custom double-tap reset
+    // ---- resizable text boxes (dashed bottom grip)
+    // 广播体操三区让位: top box pushes content down; middle box spreads both ways
+    // (scrolls half of the growth); bottom box makes room above (scrolls ~all of it)
+    // and keeps growing on its own while the finger rests near the bottom edge.
     let taDrag = null;
     let lastTap = { el: null, at: 0 };
+    const scroller = () => $f('.rv-form-body');
+
+    const applySmartResize = (d, stepY) => {
+        if (!stepY) return;
+        const body = scroller();
+        const bodyRect = body.getBoundingClientRect();
+        const gripRect = d.grip.getBoundingClientRect();
+        const boxRect = d.box.getBoundingClientRect();
+        const relY = (gripRect.bottom - bodyRect.top) / Math.max(1, bodyRect.height); // 0 = top, 1 = bottom of view
+        const distFromTop = (boxRect.top - bodyRect.top) + body.scrollTop;
+        const distFromBottom = body.scrollHeight - (distFromTop + boxRect.height);
+        const isTopMost = distFromTop < 150 || (body.scrollTop < 12 && relY < 0.45);
+        const isBottomMost = distFromBottom < 80 || relY > 0.68;
+
+        let gain = 1;
+        let scrollShare = 0;
+        let modeLabel = '↓ 下推展开';
+        if (isBottomMost && !isTopMost) {
+            gain = stepY > 0 ? 2.1 : 1.4;
+            scrollShare = stepY > 0 ? 0.94 : 0.72;
+            modeLabel = '↑ 上推腾位';
+        } else if (!isTopMost) {
+            gain = 1.55;
+            scrollShare = 0.5;
+            modeLabel = '↕ 双向散开';
+        }
+        const oldH = d.curH;
+        const nextH = Math.max(d.minH, Math.min(TA_MAX_H, oldH + stepY * gain));
+        const realDeltaH = nextH - oldH;
+        if (Math.abs(realDeltaH) > 0.1) {
+            d.curH = nextH;
+            d.target.style.height = `${Math.round(nextH)}px`;
+            // grow first (scrollHeight increases), then scroll, so even the last box can rise
+            if (scrollShare > 0) body.scrollTop += realDeltaH * scrollShare;
+        }
+        d.grip.dataset.mode = `${modeLabel} · ${Math.round(d.curH)}px`;
+    };
+
+    const startEdgeAutoTick = () => {
+        if (!taDrag || taDrag.raf) return;
+        const tick = () => {
+            if (!taDrag) return;
+            const bodyRect = scroller().getBoundingClientRect();
+            if (taDrag.lastY >= bodyRect.bottom - 34 && taDrag.curH < TA_MAX_H) {
+                applySmartResize(taDrag, 2.2);
+                taDrag.raf = requestAnimationFrame(tick);
+            } else {
+                taDrag.raf = 0;
+            }
+        };
+        taDrag.raf = requestAnimationFrame(tick);
+    };
+
     form.addEventListener('pointerdown', (e) => {
         const grip = e.target.closest('.rv-ta-grip');
         if (!grip || e.button) return;
@@ -1840,18 +1896,24 @@ function buildSettings() {
         const target = box.querySelector('.rv-resizable');
         try { grip.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
         box.classList.add('is-sizing');
-        taDrag = { id: e.pointerId, grip, box, target, sy: e.clientY, sh: target.offsetHeight, minH: Number(box.dataset.minH) || 92, moved: false };
+        const curH = target.offsetHeight;
+        grip.dataset.mode = `${curH}px`;
+        taDrag = { id: e.pointerId, grip, box, target, sy: e.clientY, lastY: e.clientY, curH, minH: Number(box.dataset.minH) || 92, moved: false, raf: 0 };
     });
     form.addEventListener('pointermove', (e) => {
         if (!taDrag || e.pointerId !== taDrag.id) return;
-        const dy = e.clientY - taDrag.sy;
-        if (Math.abs(dy) > 4) taDrag.moved = true;
-        taDrag.target.style.height = `${Math.max(taDrag.minH, Math.min(TA_MAX_H, taDrag.sh + dy))}px`;
+        if (Math.abs(e.clientY - taDrag.sy) > 4) taDrag.moved = true;
+        const stepY = e.clientY - taDrag.lastY;
+        taDrag.lastY = e.clientY;
+        if (!taDrag.moved) return;
+        applySmartResize(taDrag, stepY);
+        if (e.clientY >= scroller().getBoundingClientRect().bottom - 34) startEdgeAutoTick();
     });
     const endTa = (e) => {
         if (!taDrag || e.pointerId !== taDrag.id) return;
         const d = taDrag;
         taDrag = null;
+        if (d.raf) cancelAnimationFrame(d.raf);
         d.box.classList.remove('is-sizing');
         if (d.moved || e.type !== 'pointerup') return;
         const now = performance.now();
