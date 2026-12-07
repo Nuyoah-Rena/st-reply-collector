@@ -102,7 +102,7 @@ function defaults() {
     return {
         enabled: true, // master switch
         autoStore: true,
-        maxPerChat: 50,
+        maxPerChat: 15,
         inject: { depth: 0, role: 'system' },
         anti: {
             enabled: true,
@@ -140,9 +140,13 @@ let isGenerating = false;
 let genWatchdog = null;
 let pendingOverride = false;
 let metaDirty = false;
-/** @type {{cards:string[], antiCount:number, override:boolean, text:string, secret:boolean, time:number}|null} */
+/** @type {{cards:string[], antiCount:number, note:boolean, override:boolean, text:string, secret:boolean, time:number}|null} */
 let lastRoll = null;
 let revealOpen = false;
+/** @type {{stopped:boolean, before:Set<string>}|null} a swipe / regenerate that carried the 💬 note */
+let noteRun = null;
+let noteOpen = false;
+const NOTE_KEEP = 3;
 
 function deepFill(target, source) {
     for (const [k, v] of Object.entries(source)) {
@@ -160,6 +164,10 @@ function settings() {
     if (!Array.isArray(s.dice.pools)) s.dice.pools = structuredClone(DEFAULT_POOLS);
     if (s.dice.template === DICE_TEMPLATE_V1) s.dice.template = DICE_TEMPLATE;
     if ('showFab' in s) delete s.showFab; // option removed in 2.3
+    if (!s.capV2) { // 2.5: default cap 50 -> 15 (keeps the vault, and the chat file, small)
+        if (Number(s.maxPerChat) === 50) s.maxPerChat = 15;
+        s.capV2 = true;
+    }
     return s;
 }
 
@@ -193,6 +201,13 @@ function anchorOf(mesId) {
     const prev = chatArr()[mesId - 1];
     if (!prev) return 'root';
     return `${prev.send_date ?? ''}|${prev.is_user ? 1 : 0}|${prev.name ?? ''}`;
+}
+
+/** mesId of the AI floor in play: the last AI reply, or the slot right after a trailing user message
+ *  (e.g. while a regenerate has popped the reply, or after it failed). Its anchor stays the same. */
+function floorMesId() {
+    const last = lastBotMessage();
+    return last ? last.mesId : chatArr().length;
 }
 
 function stopButtonVisible() {
@@ -230,79 +245,109 @@ function sortedEntries() {
     return [...v.entries.filter(e => e.pinned), ...v.entries.filter(e => !e.pinned)];
 }
 
+/** A message's replies in swipe order (branch 1 first). The text on screen replaces its swipe if it was edited. */
+function floorTexts(message) {
+    const current = typeof message.mes === 'string' ? message.mes : '';
+    const swipes = Array.isArray(message.swipes) ? message.swipes.map(t => (typeof t === 'string' ? t : '')) : [];
+    if (!swipes.length) return current.trim() ? [{ text: current, branch: 1 }] : [];
+    const items = [...swipes];
+    if (current.trim() && !items.includes(current)) {
+        const sid = Number(message.swipe_id);
+        if (Number.isInteger(sid) && sid >= 0 && sid < items.length) items[sid] = current;
+        else items.push(current);
+    }
+    const seen = new Set();
+    const out = [];
+    items.forEach((text, i) => {
+        if (!text.trim() || seen.has(text)) return;
+        seen.add(text);
+        out.push({ text, branch: i + 1 });
+    });
+    return out;
+}
+
+/** Drops the oldest unpinned entries beyond the cap. */
+function trimToCap(v) {
+    const max = Math.max(1, Number(settings().maxPerChat) || 15);
+    let unpinned = 0;
+    const before = v.entries.length;
+    v.entries = v.entries.filter(e => e.pinned || ++unpinned <= max);
+    return v.entries.length !== before;
+}
+
 /**
- * Stores the replies of a message. The reply currently shown (message.mes) ends up on top.
- * Existing identical texts are moved to the top instead of duplicated.
+ * Stores all replies of a message, strictly newest first: branch N on top, then N-1 … 1.
+ * Existing identical texts are moved instead of duplicated. The reader goes back to page 1.
  */
 function storeMessage(mesId, message, source) {
     const v = vault();
     if (!v) return 0;
-    const current = typeof message.mes === 'string' ? message.mes : '';
-    const others = Array.isArray(message.swipes) ? message.swipes.filter(t => typeof t === 'string' && t !== current) : [];
-    const ordered = [...new Set([...others.reverse(), current])].filter(t => t.trim());
     const anchor = anchorOf(mesId);
-    const swipes = Array.isArray(message.swipes) ? message.swipes : [];
-    const branchFor = (t) => { const i = swipes.indexOf(t); return i >= 0 ? i + 1 : (swipes.length ? null : 1); };
     let added = 0;
-    for (const text of ordered) { // last one (current) is unshifted last => top
+    for (const { text, branch } of floorTexts(message)) { // branch 1 first, so the newest ends up on top
         const i = v.entries.findIndex(e => e.text === text);
         let entry;
         if (i >= 0) {
             entry = v.entries.splice(i, 1)[0];
-            entry.mesId = mesId;
-            entry.anchor = anchor;
-            entry.branch = branchFor(text);
-            entry.time = Date.now();
+            Object.assign(entry, { mesId, anchor, branch, time: Date.now() });
         } else {
             entry = {
                 id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
-                text, time: Date.now(), mesId, anchor, branch: branchFor(text), source, name: message.name || '', pinned: false,
+                text, time: Date.now(), mesId, anchor, branch, source, name: message.name || '', pinned: false,
             };
             added++;
         }
         v.entries.unshift(entry);
-        curId = entry.id; // reader jumps to the reply that was on screen
     }
-    // cap unpinned entries
-    const max = Math.max(1, Number(settings().maxPerChat) || 50);
-    let unpinned = 0;
-    v.entries = v.entries.filter(e => e.pinned || ++unpinned <= max);
+    trimToCap(v);
+    curId = null; // page 1
+    pagerNote = '正文可左右滑翻页';
     saveVault();
     renderList();
     return added;
 }
 
-/** After a new reply is finished: drop unpinned entries that belong to another floor. */
+/**
+ * Keeps only pinned entries and the current floor's entries (matched by anchor, so deleting an earlier
+ * message, which shifts ids, does not wipe them), within the cap. Runs after a reply, on chat load and on delete.
+ * A trailing user message (regenerate in flight or failed) is not a new floor: nothing is dropped then.
+ */
 function cleanupStale() {
     const v = vault();
+    if (!v) return;
+    let changed = false;
     const last = lastBotMessage();
-    if (!v || !last) return;
-    const anchor = anchorOf(last.mesId);
-    const before = v.entries.length;
-    v.entries = v.entries.filter(e => e.pinned || (e.mesId === last.mesId && e.anchor === anchor));
-    if (v.entries.length !== before) {
+    if (last) {
+        const anchor = anchorOf(last.mesId);
+        const before = v.entries.length;
+        v.entries = v.entries.filter(e => e.pinned || e.anchor === anchor);
+        for (const e of v.entries) {
+            if (e.anchor === anchor && e.mesId !== last.mesId) { e.mesId = last.mesId; changed = true; }
+        }
+        if (v.entries.length !== before) changed = true;
+    }
+    if (trimToCap(v)) changed = true;
+    if (changed) {
         saveVault();
-        renderList();
+        renderList({ keepDrawer: true });
     }
 }
 
-/** v1 stored data in extensionSettings.chats — move the current chat's entries into chatMetadata. */
+/** v1 kept data in extensionSettings.chats: drop it, the global settings file must stay lean. */
 function migrateV1() {
     const s = settings();
-    if (!s.chats) return;
-    const id = ctx().getCurrentChatId?.();
-    const v = vault();
-    if (id && v && Array.isArray(s.chats[id])) {
-        for (const old of s.chats[id]) {
-            if (!v.entries.some(e => e.text === old.text)) {
-                v.entries.push({ ...old, anchor: anchorOf(old.mesId), pinned: false });
-            }
-        }
-        delete s.chats[id];
-        saveVault();
-    }
-    if (!Object.keys(s.chats).length) delete s.chats;
+    if (!('chats' in s)) return;
+    delete s.chats;
     saveSettings();
+}
+
+/** The cap was edited: drop what is now over it. */
+function trimNow() {
+    const v = vault();
+    if (v && trimToCap(v)) {
+        saveVault();
+        renderList({ keepDrawer: true });
+    }
 }
 
 // ------------------------------------------------------------------ anti-repeat
@@ -351,10 +396,10 @@ function buildAntiBlock(mesId, extraTexts = []) {
     const anchor = anchorOf(mesId);
     const max = Math.max(1, Number(s.maxItems) || 3);
     const summaries = [];
-    // extraTexts (preview only): replies a real swipe would store first, newest first
+    // extraTexts (preview only): the replies a real swipe would store first, newest first
     const texts = [...extraTexts];
-    for (const e of v?.entries ?? []) { // entries are newest first
-        if (e.mesId === mesId && e.anchor === anchor) texts.push(e.text); // same floor only (no cross-floor pins)
+    for (const e of v?.entries ?? []) { // entries are stored newest first: branch N, N-1 … 1
+        if (e.anchor === anchor) texts.push(e.text); // same floor only (no cross-floor pins)
     }
     for (const t of texts) {
         const sum = extractSummary(t);
@@ -417,6 +462,78 @@ function buildDiceBlock(cards) {
     const tpl = settings().dice.template || DICE_TEMPLATE;
     const list = cards.map(c => `· ${c}`).join('\n');
     return tpl.includes('{灵感卡}') ? tpl.replace('{灵感卡}', list) : `${tpl}\n${list}`;
+}
+
+// ------------------------------------------------------------------ 💬 user note (out-of-story feedback)
+// Stored per chat in chatMetadata, tied to the floor it was written on. Sent with swipe / regenerate only.
+// Not kept: used once. Kept: up to NOTE_KEEP successful replies on that floor. A new floor clears it.
+
+function noteFresh(n) {
+    return !!n && n.anchor === anchorOf(floorMesId());
+}
+
+/** The note to send now, or null. */
+function activeNote() {
+    const n = vault()?.note;
+    return n && String(n.text ?? '').trim() && noteFresh(n) ? n : null;
+}
+
+function writeNote(patch) {
+    const v = vault();
+    if (!v) return;
+    const prev = v.note ?? { text: '', keep: false };
+    const n = { ...prev, ...patch, anchor: anchorOf(floorMesId()) };
+    n.left = n.keep ? NOTE_KEEP : 1; // new text or a new keep choice starts the count again
+    if (!String(n.text).trim() && !n.keep) delete v.note;
+    else v.note = n;
+    saveVault();
+    syncNoteUI();
+}
+
+function clearNote() {
+    const v = vault();
+    if (v?.note) {
+        delete v.note;
+        saveVault();
+    }
+    noteRun = null;
+    syncNoteUI(true);
+}
+
+/** A note written on another floor (or before a chat switch) is dropped. */
+function dropStaleNote() {
+    const v = vault();
+    if (v?.note && !noteFresh(v.note)) {
+        delete v.note;
+        saveVault();
+    }
+    syncNoteUI(true);
+}
+
+/** After a reply that carried the note: count it, unless the generation was stopped or produced nothing new. */
+function settleNote(run) {
+    if (noteRun !== run) return;
+    noteRun = null;
+    if (run.stopped) return;
+    const last = lastBotMessage();
+    const mes = String(last?.message.mes ?? '');
+    if (!mes.trim() || run.before.has(mes)) return; // error / empty: keep the note, nothing typed in vain
+    const v = vault();
+    if (!v?.note) return;
+    v.note.left = (Number(v.note.left) || 1) - 1;
+    if (v.note.left <= 0) delete v.note;
+    saveVault();
+    syncNoteUI(true);
+}
+
+function buildNoteBlock(text, type) {
+    const lead = type === 'regenerate'
+        ? '上一版回复已被用户整篇否决（是重写，不是微调）。'
+        : '上一版回复大体可用，用户要求按以下意见改进。';
+    return `<场外用户意见｜非剧情正文>
+[最高优先级｜${lead}以下内容是用户在故事之外指出的问题或纠错，绝不是故事内角色的对白或新动作。请严格照做，并继续承接上一条正式的用户剧情消息；正文中严禁对本标签内容接话、复述或道歉]：
+${String(text).trim()}
+</场外用户意见｜非剧情正文>`;
 }
 
 // ------------------------------------------------------------------ injection & override
@@ -539,9 +656,7 @@ function runInjectPreview() {
     } else if (!last) {
         tags.push(['防重：最后一楼不是 AI 回复', 'warn']);
     } else {
-        const cur = typeof last.message.mes === 'string' ? last.message.mes : '';
-        const others = Array.isArray(last.message.swipes) ? last.message.swipes.filter(t => typeof t === 'string' && t !== cur).reverse() : [];
-        const anti = buildAntiBlock(last.mesId, [cur, ...others].filter(t => t.trim()));
+        const anti = buildAntiBlock(last.mesId, floorTexts(last.message).map(x => x.text).reverse());
         if (anti.text) {
             parts.push(anti.text);
             tags.push([`防重 ${anti.count} 条`, 'ok']);
@@ -559,6 +674,16 @@ function runInjectPreview() {
         if (block) parts.push(block);
         const prob = Math.max(0, Math.min(100, Number(s.dice.prob) || 0));
         tags.push(cards.length ? [`🎲走向 ${cards.length} 张 · 实际概率 ${prob}%`, 'ok'] : ['🎲走向：没有启用的词池', 'warn']);
+    }
+
+    // 💬 note: shown with the swipe wording
+    const note = activeNote();
+    if (note) {
+        parts.push(buildNoteBlock(note.text, 'swipe'));
+        tags.push([`💬意见${note.keep ? ` · 本楼剩 ${note.left} 次` : ' · 用一次'}`, 'ok']);
+        tags.push(['重roll 时开头换成「整篇否决」']);
+    } else {
+        tags.push(['💬意见：空']);
     }
 
     const depth = Math.max(0, Math.min(10, Number(s.inject.depth) || 0));
@@ -595,6 +720,7 @@ function onGenerationStarted(type, _options, dryRun) {
     if (dryRun || type === 'quiet') return;
     clearInjection();
     pendingOverride = false;
+    noteRun = null;
     isGenerating = true;
     updateGenUI();
     // Fallback: a generation aborted early (e.g. by a slash command) never shows the stop button nor emits ENDED
@@ -635,6 +761,15 @@ function onGenerationStarted(type, _options, dryRun) {
         if (block) parts.push(block);
     }
 
+    // 💬 note goes last: closest to the end, so it weighs the most
+    let note = false;
+    const n = isReroll ? activeNote() : null;
+    if (n) {
+        parts.push(buildNoteBlock(n.text, type));
+        note = true;
+        noteRun = { stopped: false, before: new Set(last ? floorTexts(last.message).map(x => x.text) : []) };
+    }
+
     const override = isReroll && s.override.enabled;
     pendingOverride = override;
 
@@ -642,7 +777,7 @@ function onGenerationStarted(type, _options, dryRun) {
     if (text) setInjection(text);
 
     if (text || override) {
-        lastRoll = { cards, antiCount, override, text, secret: !!s.dice.secret, time: Date.now() };
+        lastRoll = { cards, antiCount, note, override, text, secret: !!s.dice.secret, time: Date.now() };
         revealOpen = false;
     } else {
         lastRoll = null;
@@ -664,9 +799,26 @@ function onGenerationFinished(generationId) {
     updateGenUI();
 }
 
+function onGenerationStopped(generationId) {
+    if (typeof generationId === 'string' && generationId) return; // background request of another extension
+    if (noteRun) noteRun.stopped = true; // ST may still emit MESSAGE_RECEIVED for the partial reply
+    onGenerationFinished();
+}
+
 function onMessageReceived() {
+    // settle a bit later: on stop, GENERATION_STOPPED and MESSAGE_RECEIVED can arrive in either order
+    if (noteRun) { const run = noteRun; setTimeout(() => settleNote(run), 400); }
     if (!settings().enabled) return;
     cleanupStale();
+    dropStaleNote();
+}
+
+function onMessageDeleted() {
+    if (settings().enabled) {
+        cleanupStale();
+        dropStaleNote();
+    }
+    renderList({ keepDrawer: true });
 }
 
 function onChatChanged() {
@@ -676,10 +828,16 @@ function onChatChanged() {
     lastRoll = null;
     rawMode = false;
     curId = null;
+    noteRun = null;
     pagerNote = '正文可左右滑翻页';
     migrateV1();
+    if (settings().enabled) {
+        cleanupStale();
+        dropStaleNote();
+    }
     renderList();
     renderInfo();
+    syncNoteUI(true);
     updateGenUI();
 }
 
@@ -861,6 +1019,7 @@ function buildPanel() {
         <button type="button" class="rv-toggle" data-key="anti">防重</button>
         <button type="button" class="rv-toggle" data-key="dice">🎲走向</button>
         <button type="button" class="rv-toggle" data-key="override">⚡覆盖</button>
+        <button type="button" class="rv-toggle rv-note-btn" aria-expanded="false" title="场外意见 / 纠错：下次 swipe 或重roll 时发给 AI">💬意见<b class="rv-note-left"></b></button>
         <span class="rv-live rv-hidden"><i class="rv-dot"></i>生成中</span>
     </div>
     <button type="button" class="rv-off-note rv-hidden">⏸ 插件已关闭：不存库、不注入、不覆盖 · 点这里去开启</button>
@@ -868,6 +1027,15 @@ function buildPanel() {
     <div class="rv-fontbox rv-hidden">
         <label>字号 <input type="range" class="rv-font-size" min="11" max="26" step="1"><span class="rv-font-size-val"></span></label>
         <label>行距 <input type="range" class="rv-line-height" min="1.2" max="2.4" step="0.05"><span class="rv-line-height-val"></span></label>
+    </div>
+
+    <div class="rv-notebox rv-hidden">
+        <textarea class="rv-note-ta" rows="2" placeholder="场外意见 / 纠错，下次 swipe 或重roll 时发给 AI。例：张三的儿子叫张四，不叫李四，别再弄错 NPC 身份。"></textarea>
+        <div class="rv-note-row">
+            <label class="rv-sw" title="保持：本楼最多生效 ${NOTE_KEEP} 次"><input type="checkbox" class="rv-note-keep" aria-label="保持"><i></i></label>
+            <span class="rv-note-hint"></span>
+            <button type="button" class="rv-sq rv-note-clear" title="清空意见" aria-label="清空意见">${ICON.close}</button>
+        </div>
     </div>
 
     <button type="button" class="rv-info rv-hidden" aria-expanded="false">
@@ -956,7 +1124,7 @@ function buildPanel() {
     });
 
     // quick toggles
-    for (const t of panel.querySelectorAll('.rv-toggle')) {
+    for (const t of panel.querySelectorAll('.rv-toggle[data-key]')) {
         t.addEventListener('click', () => {
             const s = settings();
             s[t.dataset.key].enabled = !s[t.dataset.key].enabled;
@@ -965,6 +1133,31 @@ function buildPanel() {
             syncSettingsForm();
         });
     }
+
+    // 💬 note box
+    const noteTa = q('.rv-note-ta');
+    const fitNote = () => {
+        noteTa.style.height = 'auto';
+        noteTa.style.height = `${Math.min(noteTa.scrollHeight + 2, 168)}px`;
+    };
+    q('.rv-note-btn').addEventListener('click', () => {
+        noteOpen = !noteOpen;
+        syncNoteUI(true);
+        if (noteOpen) fitNote();
+    });
+    noteTa.addEventListener('input', () => {
+        if (!vault()) return;
+        writeNote({ text: noteTa.value });
+        fitNote();
+    });
+    q('.rv-note-keep').addEventListener('change', (e) => {
+        if (!vault()) { e.target.checked = false; return; }
+        writeNote({ keep: e.target.checked });
+    });
+    q('.rv-note-clear').addEventListener('click', () => {
+        clearNote();
+        fitNote();
+    });
 
     // "本轮" line
     q('.rv-info').addEventListener('click', () => {
@@ -1369,11 +1562,35 @@ function syncToggles() {
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
     const s = settings();
-    for (const t of panel.querySelectorAll('.rv-toggle')) {
+    for (const t of panel.querySelectorAll('.rv-toggle[data-key]')) {
         t.classList.toggle('rv-on', !!s[t.dataset.key]?.enabled);
     }
     panel.classList.toggle('rv-off', !s.enabled);
     panel.querySelector('.rv-off-note').classList.toggle('rv-hidden', !!s.enabled);
+}
+
+/** @param {boolean} [fillText] also rewrite the textarea (skip while the user is typing in it) */
+function syncNoteUI(fillText = false) {
+    const panel = document.getElementById(PANEL_ID);
+    if (!panel) return;
+    const v = vault();
+    const n = v?.note && noteFresh(v.note) ? v.note : null;
+    const text = String(n?.text ?? '');
+    const has = !!text.trim();
+    const btn = panel.querySelector('.rv-note-btn');
+    btn.classList.toggle('rv-on', has);
+    btn.setAttribute('aria-expanded', String(noteOpen));
+    panel.querySelector('.rv-note-left').textContent = has && n.keep ? ` ${n.left}` : '';
+    panel.querySelector('.rv-notebox').classList.toggle('rv-hidden', !noteOpen);
+    const ta = panel.querySelector('.rv-note-ta');
+    ta.disabled = !v;
+    if (fillText && ta.value !== text) ta.value = text;
+    panel.querySelector('.rv-note-keep').checked = !!n?.keep;
+    panel.querySelector('.rv-note-hint').textContent = !v
+        ? '先打开一个聊天'
+        : n?.keep
+            ? `保持：本楼还剩 ${n.left} 次`
+            : `保持：关 · 生效一次即清空`;
 }
 
 function renderInfo() {
@@ -1393,6 +1610,7 @@ function renderInfo() {
             ? `🎲 ${lastRoll.cards.length} 张（保密）`
             : `🎲 ${lastRoll.cards.map(c => c.split('：')[1]?.split('（')[0] ?? c).join(' / ')}`);
     }
+    if (lastRoll.note) bits.push('💬意见');
     if (lastRoll.override) bits.push('⚡覆盖');
     info.querySelector('.rv-info-txt').textContent = `本轮：${bits.join(' · ') || '无注入'}`;
     info.classList.remove('rv-hidden');
@@ -1545,10 +1763,12 @@ function togglePanel(force) {
         document.getElementById(PILL_ID)?.classList.remove('open');
         setUiState({ minimized: false });
         restoreGeometry(panel);
+        curId = null; // the reader always opens on page 1 (newest)
         renderList();
         renderInfo();
         updateGenUI();
         syncToggles();
+        syncNoteUI(true);
     } else {
         setDrawerOpen(false, false);
         if (panel.classList.contains('rv-settings-mode')) setSettingsView(false);
@@ -1804,6 +2024,8 @@ function buildSettings() {
             syncToggles();
         });
     }
+    // the cap applies once the number is committed (blur / enter), not on each keystroke ("1" on the way to "15")
+    form.querySelector('[data-rv="maxPerChat"]').addEventListener('change', trimNow);
     // segmented buttons
     for (const seg of form.querySelectorAll('.rv-seg[data-seg]')) {
         seg.addEventListener('click', (e) => {
@@ -2276,14 +2498,19 @@ function registerCommand() {
     buildSettings();
     registerCommand();
     if (uiState().minimized) setMinimized(true);
+    migrateV1();
+    if (settings().enabled && ctx().getCurrentChatId?.()) {
+        cleanupStale();
+        dropStaleNote();
+    }
 
     eventSource.on(eventTypes.GENERATION_STARTED, onGenerationStarted);
     eventSource.on(eventTypes.GENERATION_ENDED, () => onGenerationFinished());
-    eventSource.on(eventTypes.GENERATION_STOPPED, onGenerationFinished);
+    eventSource.on(eventTypes.GENERATION_STOPPED, onGenerationStopped);
     eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
     eventSource.on(eventTypes.MESSAGE_RECEIVED, onMessageReceived);
     eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
-    eventSource.on(eventTypes.MESSAGE_DELETED, () => renderList({ keepDrawer: true }));
+    eventSource.on(eventTypes.MESSAGE_DELETED, onMessageDeleted);
     eventSource.on(eventTypes.MESSAGE_SWIPED, () => renderList({ keepDrawer: true }));
 
     // iOS: returning from background / bfcache
