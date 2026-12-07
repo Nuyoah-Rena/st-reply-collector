@@ -494,88 +494,99 @@ function previewSample() {
     return null;
 }
 
-const pvLine = (text, cls = '') => el('div', `rv-pv-line ${cls}`.trim(), text);
-const pvPre = (text) => el('pre', 'rv-pv-pre', text);
-
-function renderRegexPreview(regexSrc) {
-    const sample = previewSample();
-    if (!sample) return [pvLine('没有可用样本：当前聊天没有 AI 回复，储存库也是空的。', 'is-warn')];
-    const r = extractSummaryDetail(sample.text, regexSrc);
-    const head = r.status === 'hit'
-        ? pvLine(`✅ 正则命中（${r.text.length} 字）`, 'is-ok')
-        : r.status === 'error'
-            ? pvLine(`❌ 正则报错：${r.error}（实际会退化为去标签正文截取）`, 'is-bad')
-            : pvLine('⚠️ 未命中，退化为去标签正文截取', 'is-warn');
-    return [head, pvLine(`样本：${sample.label}`, 'is-dim'), pvPre(r.text || '（空）')];
+function pvTags(box, tags) {
+    box.replaceChildren(...tags.map(([text, cls]) => el('span', `rv-pv-tag${cls ? ` is-${cls}` : ''}`, text)));
 }
 
-function renderInjectPreview() {
-    const s = settings();
-    const out = [];
-    if (!s.enabled) out.push(pvLine('⏸ 总开关已关闭：实际不会注入或覆盖任何内容。以下按开启时模拟。', 'is-warn'));
-    out.push(pvLine('按「下一次 swipe / 重roll」模拟；本预览不写入储存库，也不记入骰子防重复历史。', 'is-dim'));
+function runPreviews() {
+    runRegexPreview();
+    runInjectPreview();
+}
 
+function runRegexPreview() {
+    const form = settingsForm;
+    if (!form) return;
+    const meta = form.querySelector('.rv-regex-meta');
+    const out = form.querySelector('.rv-regex-out');
+    const sample = previewSample();
+    if (!sample) {
+        pvTags(meta, [['没有样本：当前聊天没有 AI 回复，储存库也是空的', 'warn']]);
+        out.textContent = '';
+        return;
+    }
+    const r = extractSummaryDetail(sample.text, form.querySelector('[data-rv="anti.regex"]').value);
+    const head = r.status === 'hit'
+        ? [`✅ 正则命中 · ${r.text.length} 字`, 'ok']
+        : r.status === 'error'
+            ? [`❌ 正则报错：${r.error}`, 'bad']
+            : ['⚠️ 未命中 · 退化为去标签正文截取', 'warn'];
+    pvTags(meta, [head, [`样本：${sample.label}`]]);
+    out.textContent = r.text || '（空）';
+}
+
+function runInjectPreview() {
+    const form = settingsForm;
+    if (!form) return;
+    const s = settings();
+    const tags = [];
     const parts = [];
-    // anti-repeat
+    if (!s.enabled) tags.push(['⏸ 总开关已关闭 · 以下按开启时模拟', 'warn']);
+
+    // anti-repeat: what a real swipe would see (current replies are stored first)
     const last = lastBotMessage();
     if (!s.anti.enabled) {
-        out.push(pvLine('防重：未启用', 'is-dim'));
+        tags.push(['防重未启']);
     } else if (!last) {
-        out.push(pvLine('防重：最后一楼不是 AI 回复，划卡时不会注入', 'is-warn'));
+        tags.push(['防重：最后一楼不是 AI 回复', 'warn']);
     } else {
         const cur = typeof last.message.mes === 'string' ? last.message.mes : '';
         const others = Array.isArray(last.message.swipes) ? last.message.swipes.filter(t => typeof t === 'string' && t !== cur).reverse() : [];
-        const stored = (vault()?.entries ?? []).filter(e => e.mesId === last.mesId && e.anchor === anchorOf(last.mesId)).length;
         const anti = buildAntiBlock(last.mesId, [cur, ...others].filter(t => t.trim()));
         if (anti.text) {
             parts.push(anti.text);
-            out.push(pvLine(`防重：${anti.count} 条摘要（本楼已存 ${stored} 条 + 当前楼层的回复）`, 'is-ok'));
+            tags.push([`防重 ${anti.count} 条`, 'ok']);
         } else {
-            out.push(pvLine('防重：没有提取到摘要，不会注入', 'is-warn'));
+            tags.push(['防重：没有提取到摘要', 'warn']);
         }
     }
-    // dice
+
+    // dice: dry roll, nothing recorded
     if (!s.dice.enabled) {
-        out.push(pvLine('🎲走向：未启用', 'is-dim'));
+        tags.push(['🎲走向未启']);
     } else {
         const cards = rollDice(true);
         const block = buildDiceBlock(cards);
         if (block) parts.push(block);
         const prob = Math.max(0, Math.min(100, Number(s.dice.prob) || 0));
-        out.push(cards.length
-            ? pvLine(`🎲走向：模拟抽到 ${cards.length} 张（实际触发概率 ${prob}%，预览按必中处理）`, 'is-ok')
-            : pvLine('🎲走向：没有启用的词池，抽不出卡', 'is-warn'));
+        tags.push(cards.length ? [`🎲走向 ${cards.length} 张 · 实际概率 ${prob}%`, 'ok'] : ['🎲走向：没有启用的词池', 'warn']);
     }
 
-    const inj = s.inject;
-    const depth = Math.max(0, Math.min(10, Number(inj.depth) || 0));
-    const role = ROLES[inj.role] !== undefined ? inj.role : 'system';
-    out.push(pvLine(`注入位置：深度 ${depth} · 角色 ${role}（只在这一次请求里，生成结束即清除）`));
-    out.push(pvPre(parts.join('\n\n') || '（无注入文本）'));
+    const depth = Math.max(0, Math.min(10, Number(s.inject.depth) || 0));
+    const role = ROLES[s.inject.role] !== undefined ? s.inject.role : 'system';
+    tags.push([`深度 ${depth} · ${role}`]);
 
-    // override
+    let text = parts.join('\n\n');
     const o = s.override;
-    if (!o.enabled) {
-        out.push(pvLine('⚡覆盖：未启用', 'is-dim'));
-    } else {
+    if (o.enabled) {
         const lines = [];
         for (const key of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty']) {
             const raw = String(o[key] ?? '').trim();
             if (raw === '') continue;
             lines.push(Number.isFinite(Number(raw)) ? `${key}: ${Number(raw)}` : `${key}: ${raw}  ← 不是数字，会被跳过`);
         }
-        let yamlNote = '';
         try {
             const extra = parseYaml(o.yaml);
             if (extra && Object.keys(extra).length) lines.push(SillyTavern.libs.yaml.stringify(extra).trim());
+            tags.push(['⚡覆盖已启', 'ok']);
         } catch (e) {
-            yamlNote = `附加字段 YAML 有误，会被跳过：${e.message}`;
+            lines.push(`（附加字段 YAML 有误，会被跳过：${e.message}）`);
+            tags.push(['⚡覆盖：YAML 有误', 'bad']);
         }
-        out.push(pvLine('⚡覆盖：只作用于 swipe / 重roll 这一次请求；自定义（OpenAI 兼容）来源会合并进「附加参数」', 'is-ok'));
-        if (yamlNote) out.push(pvLine(`❌ ${yamlNote}`, 'is-bad'));
-        out.push(pvPre(lines.join('\n') || '（没有填写任何覆盖值）'));
+        const block = `[⚡单次参数覆盖｜不进提示词，随本次请求发送]\n${lines.join('\n') || '（没有填写任何覆盖值）'}`;
+        text = text ? `${text}\n\n${block}` : block;
     }
-    return out;
+    pvTags(form.querySelector('.rv-inject-meta'), tags);
+    form.querySelector('.rv-inject-out').textContent = text || '（当前没有启用任何注入项）';
 }
 
 // ------------------------------------------------------------------ generation events
@@ -865,10 +876,7 @@ function buildPanel() {
     <div class="rv-reveal-wrap"><div class="rv-reveal"></div></div>
 
     <div class="rv-settings-view">
-        <div class="rv-sv-head">
-            <span class="rv-sv-title">设置</span>
-            <span class="rv-sv-note">改完自动保存，下一次生成生效；再点 ⚙ 返回</span>
-        </div>
+        <div class="rv-sv-banner">改完自动保存，下次生成生效；再点右上 ⚙ 返回</div>
         <div class="rv-sv-body"></div>
     </div>
 
@@ -1498,7 +1506,6 @@ function setSettingsView(open, tab) {
         body.appendChild(settingsForm);
         syncSettingsForm();
         if (tab) settingsForm._setTab(tab);
-        body.scrollTop = 0;
     } else if (settingsForm.parentElement === body) {
         const home = document.querySelector('#reply-vault-settings .rv-form-home');
         if (home) home.appendChild(settingsForm);
@@ -1591,6 +1598,35 @@ function setPath(obj, path, value) {
 
 const FORM_ID = 'reply-vault-form';
 let settingsForm = null; // may be detached from the document when the theme has no drawer host
+let editingPool = -1;    // index of the pool whose name is being edited inline
+
+const SVG = {
+    chev: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+    chev14: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+    minus: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    plus18: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    ccw: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g class="rv-ccw-g"><path class="rv-ccw-arc" d="M4 12a8 8 0 1 0 2.34-5.66" pathLength="100"/><path d="M4 4v4.5h4.5"/></g></svg>',
+    foldAll: '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><g class="rv-fa-g"><path class="c1" d="M7 11.5L12 6.5L17 11.5"/><path class="c2" d="M7 17.5L12 12.5L17 17.5"/></g></svg>',
+    pencil: '<svg viewBox="0 0 24 24" width="15.5" height="15.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>',
+    search: '<svg viewBox="0 0 24 24" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+    x13: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    check: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+};
+
+const DEPTH_MAX = 2;
+const TA_MAX_H = 420;
+
+const swRow = (label, path, small = '') => `
+            <div class="rv-row">
+                <div class="rv-row-lbl">${label}${small ? `<small>${small}</small>` : ''}</div>
+                <label class="rv-sw"><input type="checkbox" data-rv="${path}"><i></i></label>
+            </div>`;
+const field = (label, path, unit, attrs = '') => `
+            <label class="rv-field"><span>${label}</span><span class="rv-field-in"><input type="number" inputmode="numeric" data-rv="${path}" ${attrs}>${unit ? `<small>${unit}</small>` : ''}</span></label>`;
+const taBox = (minH, inner) => `
+            <div class="rv-ta-box" data-min-h="${minH}">${inner}<div class="rv-ta-grip" title="上下拖动调高（双击回默认高）"></div></div>`;
 
 function buildSettings() {
     if (settingsForm) return;
@@ -1605,95 +1641,133 @@ function buildSettings() {
             <button type="button" class="rv-tab" data-tab="anti">防重</button>
             <button type="button" class="rv-tab" data-tab="dice">🎲走向</button>
             <button type="button" class="rv-tab" data-tab="override">⚡覆盖</button>
+            <button type="button" class="rv-tab" data-tab="preview">👀预览</button>
         </div>
+        <div class="rv-form-body">
 
         <section class="rv-sec" data-sec="general">
-            <label class="checkbox_label rv-master"><input type="checkbox" data-rv="enabled"> <b>启用插件（总开关）</b></label>
-            <div class="rv-hint">关闭后不再自动存库、不注入防重 / 灵感卡、不覆盖参数；储存库里已有的条目照常可看、可复制。</div>
-            <h4>储存库</h4>
-            <label class="checkbox_label"><input type="checkbox" data-rv="autoStore"> swipe / 重roll 时自动储存</label>
-            <label>每个聊天最多保留（未钉住）<input type="number" class="text_pole rv-num" data-rv="maxPerChat" min="1" max="500"> 条</label>
-            <h4>注入位置（防重 + 灵感卡共用）</h4>
-            <label>深度 <select class="text_pole rv-sel" data-rv="inject.depth" data-type="number">
-                <option value="0">0（最后一条消息之后）</option><option value="1">1</option><option value="2">2</option>
-            </select></label>
-            <label>角色 <select class="text_pole rv-sel" data-rv="inject.role">
-                <option value="system">system</option><option value="user">user</option>
-            </select></label>
-            <div class="rv-sec-sub">验证</div>
-            <div class="menu_button rv-preview-inject">👀 预览将发送的注入</div>
-            <div class="rv-preview-out rv-hidden" data-for="inject"></div>
+            ${swRow('启用插件（总开关）', 'enabled', '关闭后不存库、不注入、不覆盖，已有储存照常可读')}
+            <div class="rv-sec-hd">储存库</div>
+            ${swRow('swipe / 重roll 时自动储存', 'autoStore')}
+            <div class="rv-row">
+                <div class="rv-row-lbl">单聊天保留上限<small>仅统计未钉住条目</small></div>
+                <div class="rv-num-wrap"><input type="number" inputmode="numeric" class="rv-num-in" data-rv="maxPerChat" min="1" max="500"> 条</div>
+            </div>
+            <div class="rv-sec-hd">注入位置（防重 + 灵感卡共用）</div>
+            <div class="rv-row">
+                <div class="rv-row-lbl">注入深度<small>0 = 聊天末尾，数字越大越靠前</small></div>
+                <div class="rv-elev">
+                    <button type="button" class="rv-elev-btn" data-step="-1" aria-label="深度减 1">${SVG.minus}</button>
+                    <div class="rv-elev-win" aria-live="polite"><span class="rv-elev-num">0</span></div>
+                    <button type="button" class="rv-elev-btn" data-step="1" aria-label="深度加 1">${SVG.plus}</button>
+                </div>
+            </div>
+            <div class="rv-row">
+                <div class="rv-row-lbl">注入角色</div>
+                <div class="rv-seg" data-seg="inject.role">
+                    <button type="button" data-v="system">system</button>
+                    <button type="button" data-v="user">user</button>
+                </div>
+            </div>
         </section>
 
         <section class="rv-sec" data-sec="anti">
-            <h4>防重复注入（仅 swipe / 重roll）</h4>
-            <label class="checkbox_label"><input type="checkbox" data-rv="anti.enabled"> 启用</label>
-            <label>最多注入 <input type="number" class="text_pole rv-num" data-rv="anti.maxItems" min="1" max="10"> 条，每条最多 <input type="number" class="text_pole rv-num" data-rv="anti.maxChars" min="50" max="2000"> 字</label>
-            <label>摘要提取正则（第 1 个捕获组；匹配不到就用去标签后的正文开头）</label>
-            <div class="rv-regex-row">
-                <input type="text" class="text_pole" data-rv="anti.regex">
-                <div class="menu_button rv-preview-regex" title="拿最新 AI 回复试跑一次">👀 预览</div>
+            ${swRow('启用防重复注入', 'anti.enabled', '仅在 swipe / 重roll 时生效')}
+            <div class="rv-grid-2">
+                ${field('最多注入', 'anti.maxItems', '条', 'min="1" max="10"')}
+                ${field('每条上限', 'anti.maxChars', '字', 'min="50" max="2000"')}
             </div>
-            <div class="rv-preview-out rv-hidden" data-for="regex"></div>
-            <div class="rv-sec-sub">话术模板（{摘要} = 旧回复摘要列表）</div>
+            <div class="rv-sec-hd">话术模板</div>
+            <div class="rv-hint">用 <b>{摘要}</b> 表示旧回复摘要列表；摘要提取正则在最右侧「👀预览」页。</div>
             <div class="rv-tpl-row">
-                <select class="text_pole rv-tpl-select"></select>
-                <div class="menu_button rv-tpl-add" title="新建模板">＋</div>
-                <div class="menu_button rv-tpl-del" title="删除当前模板">－</div>
-                <div class="menu_button rv-tpl-reset" title="恢复默认模板">↺</div>
+                <button type="button" class="rv-tpl-ddb" aria-expanded="false"><span class="ddn"></span>${SVG.chev14}</button>
+                <button type="button" class="rv-ic-mini rv-tpl-add" title="新建模板">＋</button>
+                <button type="button" class="rv-ic-mini rv-tpl-del" title="删除当前模板">－</button>
+                <button type="button" class="rv-ic-mini rv-tpl-reset" title="恢复默认模板">↺</button>
             </div>
-            <input type="text" class="text_pole rv-tpl-name" placeholder="模板名">
-            <textarea class="text_pole rv-tpl-text" rows="9" placeholder="用 {摘要} 表示旧回复摘要列表"></textarea>
-            <div class="menu_button rv-preview-inject">👀 预览将发送的注入</div>
-            <div class="rv-preview-out rv-hidden" data-for="inject"></div>
+            <div class="rv-tpl-ddp rv-hidden">
+                <label class="rv-dd-srch">${SVG.search}
+                    <input type="search" class="rv-tpl-q" placeholder="搜索模板" autocomplete="off">
+                    <button type="button" class="rv-dd-clr" aria-label="清空">${SVG.x13}</button>
+                </label>
+                <div class="rv-tpl-ddl"></div>
+            </div>
+            <input type="text" class="rv-line-in rv-tpl-name" placeholder="模板名称">
+            ${taBox(140, '<textarea class="rv-ta rv-resizable rv-tpl-text" style="height:140px" placeholder="用 {摘要} 表示旧回复摘要列表"></textarea>')}
         </section>
 
         <section class="rv-sec" data-sec="dice">
-            <h4>灵感卡骰子</h4>
-            <label class="checkbox_label"><input type="checkbox" data-rv="dice.enabled"> 启用</label>
-            <label class="checkbox_label"><input type="checkbox" data-rv="dice.everyTurn"> 普通发送也触发（默认仅 swipe / 重roll）</label>
-            <label class="checkbox_label"><input type="checkbox" data-rv="dice.secret"> 保密模式（抽到什么先不显示）</label>
-            <label>触发概率 <input type="number" class="text_pole rv-num" data-rv="dice.prob" min="0" max="100"> %，每次发 <input type="number" class="text_pole rv-num" data-rv="dice.cards" min="1" max="10"> 张（每组最多 1 张）</label>
-            <label>最近 <input type="number" class="text_pole rv-num" data-rv="dice.noRepeat" min="0" max="10"> 次抽过的不再抽</label>
-            <div class="rv-sec-sub">话术模板（{灵感卡} = 抽到的卡片列表）</div>
-            <textarea class="text_pole" rows="6" data-rv="dice.template"></textarea>
-            <div class="rv-sec-sub">词池（一行一个；文风写成「作者｜风格特征」）</div>
-            <div class="rv-pools"></div>
-            <div class="flex-container">
-                <div class="menu_button rv-pool-add">＋ 新词池</div>
-                <div class="menu_button rv-pool-reset">↺ 恢复默认词池</div>
+            ${swRow('启用灵感卡骰子', 'dice.enabled')}
+            ${swRow('普通发送也触发', 'dice.everyTurn', '默认仅 swipe / 重roll 触发；代写用户消息不触发')}
+            ${swRow('保密模式', 'dice.secret', '抽到什么先不显示，保留惊喜')}
+            <div class="rv-grid-3">
+                ${field('触发概率', 'dice.prob', '%', 'min="0" max="100"')}
+                ${field('每次发卡', 'dice.cards', '张', 'min="1" max="10"')}
+                ${field('防重复', 'dice.noRepeat', '轮', 'min="0" max="10"')}
             </div>
-            <div class="menu_button rv-preview-inject">👀 预览将发送的注入</div>
-            <div class="rv-preview-out rv-hidden" data-for="inject"></div>
+            <div class="rv-sec-hd">话术模板</div>
+            <div class="rv-hint"><b>{灵感卡}</b> = 抽到的卡片列表（每组最多 1 张）。</div>
+            ${taBox(104, '<textarea class="rv-ta rv-resizable" data-rv="dice.template" style="height:104px"></textarea>')}
+            <div class="rv-sec-hd rv-pools-hd">
+                <span>词池管理</span>
+                <div class="rv-pools-acts">
+                    <button type="button" class="rv-pool-add" title="新建词池">${SVG.plus18}</button>
+                    <button type="button" class="rv-ccw-btn rv-pool-reset" title="恢复默认词池">${SVG.ccw}</button>
+                    <button type="button" class="rv-fa-btn rv-pool-foldall" title="折叠 / 展开全部词池">${SVG.foldAll}</button>
+                </div>
+            </div>
+            <div class="rv-hint">点词池标题折叠 / 展开，点铅笔重命名；一行一个，文风写成「作者｜风格特征」。拖动虚线调高（双击复原）。</div>
+            <div class="rv-pools"></div>
         </section>
 
         <section class="rv-sec" data-sec="override">
-            <h4>划卡单次覆盖（仅 swipe / 重roll 这一次请求，不写盘）</h4>
-            <label class="checkbox_label"><input type="checkbox" data-rv="override.enabled"> 启用</label>
-            <div class="rv-grid">
-                <label>temperature <input type="text" class="text_pole" data-rv="override.temperature" placeholder="不改"></label>
-                <label>top_p <input type="text" class="text_pole" data-rv="override.top_p" placeholder="不改"></label>
-                <label>frequency_penalty <input type="text" class="text_pole" data-rv="override.frequency_penalty" placeholder="不改"></label>
-                <label>presence_penalty <input type="text" class="text_pole" data-rv="override.presence_penalty" placeholder="不改"></label>
+            ${swRow('启用划卡单次覆盖', 'override.enabled', '仅作用于 swipe / 重roll 这一次请求，不写盘')}
+            <div class="rv-grid-2">
+                <label class="rv-field"><span>temperature</span><input type="text" inputmode="decimal" data-rv="override.temperature" placeholder="不改"></label>
+                <label class="rv-field"><span>top_p</span><input type="text" inputmode="decimal" data-rv="override.top_p" placeholder="不改"></label>
+                <label class="rv-field"><span>frequency_penalty</span><input type="text" inputmode="decimal" data-rv="override.frequency_penalty" placeholder="不改"></label>
+                <label class="rv-field"><span>presence_penalty</span><input type="text" inputmode="decimal" data-rv="override.presence_penalty" placeholder="不改"></label>
             </div>
-            <label>附加字段（YAML，自定义 OpenAI 兼容来源会合并进「附加参数」发给中转站）
-                <textarea class="text_pole" rows="3" data-rv="override.yaml"></textarea></label>
-        </section>`;
+            <div class="rv-sec-hd">附加字段（YAML）</div>
+            <div class="rv-hint">来源为「自定义（OpenAI 兼容）」时合并进本次请求的「附加参数」发给中转站。</div>
+            ${taBox(84, '<textarea class="rv-ta rv-resizable mono" data-rv="override.yaml" style="height:84px"></textarea>')}
+        </section>
 
-    // tabs
+        <section class="rv-sec" data-sec="preview">
+            <div class="rv-sec-hd"><span>摘要提取正则</span><button type="button" class="rv-btn-sm rv-run-regex">▶ 试跑正则</button></div>
+            <div class="rv-hint">提取第 1 个捕获组；匹配不到自动退化为去标签正文开头。样本取最新 AI 回复（没有就用储存库当前条目）。</div>
+            <input type="text" class="rv-line-in mono" data-rv="anti.regex" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <div class="rv-pv-box">
+                <div class="rv-pv-meta rv-regex-meta"></div>
+                ${taBox(76, '<pre class="rv-pv-pre rv-resizable rv-regex-out" style="height:76px"></pre>')}
+            </div>
+            <div class="rv-sec-hd"><span>将发送的注入提示词</span><button type="button" class="rv-btn-sm rv-run-inject">↺ 刷新 / 重抽</button></div>
+            <div class="rv-hint">按「下一次 swipe / 重roll」模拟；不写入储存库，也不记入骰子防重复历史。</div>
+            <div class="rv-pv-box">
+                <div class="rv-pv-meta rv-inject-meta"></div>
+                ${taBox(160, '<pre class="rv-pv-pre rv-resizable rv-inject-out" style="height:160px"></pre>')}
+            </div>
+        </section>
+        </div>`;
+
+    const $f = sel => form.querySelector(sel);
+
+    // ---- tabs
     const setTab = (tab) => {
         for (const t of form.querySelectorAll('.rv-tab')) t.classList.toggle('is-on', t.dataset.tab === tab);
         for (const sec of form.querySelectorAll('.rv-sec')) sec.classList.toggle('is-on', sec.dataset.sec === tab);
         setUiState({ settingsTab: tab });
+        if (tab === 'preview') runPreviews();
+        const body = $f('.rv-form-body');
+        if (body) body.scrollTop = 0;
     };
-    form.querySelector('.rv-tabs').addEventListener('click', (e) => {
+    $f('.rv-tabs').addEventListener('click', (e) => {
         const t = e.target.closest('.rv-tab');
         if (t) setTab(t.dataset.tab);
     });
     form._setTab = setTab;
-    setTab(uiState().settingsTab || 'general');
 
-    // ST extension drawer (if this UI has one)
+    // ---- ST extension drawer (if this UI has one)
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (host) {
         const drawerWrap = el('div');
@@ -1713,51 +1787,123 @@ function buildSettings() {
         drawerWrap.querySelector('.rv-open').addEventListener('click', () => togglePanel(true));
         host.appendChild(drawerWrap);
     }
-    const wrap = form;
 
-    // generic bindings
-    for (const input of wrap.querySelectorAll('[data-rv]')) {
+    // ---- generic bindings
+    for (const input of form.querySelectorAll('[data-rv]')) {
         const path = input.dataset.rv;
-        const evt = input.type === 'checkbox' || input.tagName === 'SELECT' ? 'change' : 'input';
+        const evt = input.type === 'checkbox' ? 'change' : 'input';
         input.addEventListener(evt, () => {
             let value;
             if (input.type === 'checkbox') value = input.checked;
-            else if (input.type === 'number' || input.dataset.type === 'number') value = Number(input.value);
+            else if (input.type === 'number') value = Number(input.value);
             else value = input.value;
             setPath(settings(), path, value);
             saveSettings();
             if (path === 'enabled') onMasterSwitch();
+            if (path === 'anti.regex') runPreviews();
             syncToggles();
         });
     }
-
-    // previews
-    wrap.querySelector('.rv-preview-regex').addEventListener('click', () => {
-        const out = wrap.querySelector('.rv-preview-out[data-for="regex"]');
-        out.replaceChildren(...renderRegexPreview(wrap.querySelector('[data-rv="anti.regex"]').value));
-        out.classList.remove('rv-hidden');
-    });
-    for (const btn of wrap.querySelectorAll('.rv-preview-inject')) {
-        btn.addEventListener('click', () => {
-            const out = btn.nextElementSibling;
-            out.replaceChildren(...renderInjectPreview());
-            out.classList.remove('rv-hidden');
+    // segmented buttons
+    for (const seg of form.querySelectorAll('.rv-seg[data-seg]')) {
+        seg.addEventListener('click', (e) => {
+            const b = e.target.closest('button[data-v]');
+            if (!b) return;
+            setPath(settings(), seg.dataset.seg, b.dataset.v);
+            saveSettings();
+            for (const x of seg.querySelectorAll('button')) x.classList.toggle('is-on', x === b);
         });
     }
 
-    // templates
-    const tplSel = wrap.querySelector('.rv-tpl-select');
-    const tplName = wrap.querySelector('.rv-tpl-name');
-    const tplText = wrap.querySelector('.rv-tpl-text');
-    tplSel.addEventListener('change', () => {
-        settings().anti.active = Number(tplSel.value);
+    // ---- elevator stepper: injection depth 0..2
+    const elev = $f('.rv-elev');
+    elev.addEventListener('click', (e) => {
+        const b = e.target.closest('.rv-elev-btn');
+        if (!b || b.disabled) return;
+        const inj = settings().inject;
+        const cur = Math.max(0, Math.min(DEPTH_MAX, Number(inj.depth) || 0));
+        const next = Math.max(0, Math.min(DEPTH_MAX, cur + Number(b.dataset.step)));
+        if (next === cur) return;
+        inj.depth = next;
         saveSettings();
-        syncSettingsForm();
+        renderDepth(next > cur ? 'up' : 'dn');
+    });
+
+    // ---- resizable text boxes (dashed bottom grip), custom double-tap reset
+    let taDrag = null;
+    let lastTap = { el: null, at: 0 };
+    form.addEventListener('pointerdown', (e) => {
+        const grip = e.target.closest('.rv-ta-grip');
+        if (!grip || e.button) return;
+        e.preventDefault(); // no text selection, no Safari double-tap zoom
+        const box = grip.closest('.rv-ta-box');
+        const target = box.querySelector('.rv-resizable');
+        try { grip.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+        box.classList.add('is-sizing');
+        taDrag = { id: e.pointerId, grip, box, target, sy: e.clientY, sh: target.offsetHeight, minH: Number(box.dataset.minH) || 92, moved: false };
+    });
+    form.addEventListener('pointermove', (e) => {
+        if (!taDrag || e.pointerId !== taDrag.id) return;
+        const dy = e.clientY - taDrag.sy;
+        if (Math.abs(dy) > 4) taDrag.moved = true;
+        taDrag.target.style.height = `${Math.max(taDrag.minH, Math.min(TA_MAX_H, taDrag.sh + dy))}px`;
+    });
+    const endTa = (e) => {
+        if (!taDrag || e.pointerId !== taDrag.id) return;
+        const d = taDrag;
+        taDrag = null;
+        d.box.classList.remove('is-sizing');
+        if (d.moved || e.type !== 'pointerup') return;
+        const now = performance.now();
+        if (lastTap.el === d.grip && now - lastTap.at < 320) {
+            d.target.style.height = `${d.minH}px`;
+            lastTap = { el: null, at: 0 };
+        } else {
+            lastTap = { el: d.grip, at: now };
+        }
+    };
+    form.addEventListener('pointerup', endTa);
+    form.addEventListener('pointercancel', endTa);
+    form.addEventListener('dblclick', (e) => { if (e.target.closest('.rv-ta-grip')) e.preventDefault(); });
+
+    // ---- anti-repeat templates: custom searchable dropdown
+    const ddb = $f('.rv-tpl-ddb');
+    const ddp = $f('.rv-tpl-ddp');
+    const q = $f('.rv-tpl-q');
+    const tplName = $f('.rv-tpl-name');
+    const tplText = $f('.rv-tpl-text');
+    const setDd = (open) => {
+        ddp.classList.toggle('rv-hidden', !open);
+        ddb.setAttribute('aria-expanded', String(open));
+        if (open) {
+            q.value = '';
+            renderTplList();
+            q.focus({ preventScroll: true });
+        }
+    };
+    ddb.addEventListener('click', () => setDd(ddp.classList.contains('rv-hidden')));
+    q.addEventListener('input', renderTplList);
+    $f('.rv-dd-clr').addEventListener('click', (e) => {
+        e.preventDefault();
+        q.value = '';
+        renderTplList();
+        q.focus({ preventScroll: true });
+    });
+    $f('.rv-tpl-ddl').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-ti]');
+        if (!b) return;
+        settings().anti.active = Number(b.dataset.ti);
+        saveSettings();
+        setDd(false);
+        syncTplFields();
+    });
+    form.addEventListener('click', (e) => { // tap elsewhere closes the dropdown
+        if (!ddp.classList.contains('rv-hidden') && !e.target.closest('.rv-tpl-ddp, .rv-tpl-ddb')) setDd(false);
     });
     tplName.addEventListener('input', () => {
         const a = settings().anti;
         a.templates[a.active].name = tplName.value;
-        tplSel.options[tplSel.selectedIndex].textContent = tplName.value || '(未命名)';
+        $f('.rv-tpl-ddb .ddn').textContent = tplName.value || '(未命名)';
         saveSettings();
     });
     tplText.addEventListener('input', () => {
@@ -1765,100 +1911,276 @@ function buildSettings() {
         a.templates[a.active].text = tplText.value;
         saveSettings();
     });
-    wrap.querySelector('.rv-tpl-add').addEventListener('click', () => {
+    $f('.rv-tpl-add').addEventListener('click', () => {
         const a = settings().anti;
         a.templates.push({ name: `模板${a.templates.length + 1}`, text: '{摘要}' });
         a.active = a.templates.length - 1;
         saveSettings();
-        syncSettingsForm();
+        syncTplFields();
+        tplName.focus({ preventScroll: true });
     });
-    wrap.querySelector('.rv-tpl-del').addEventListener('click', () => {
+    $f('.rv-tpl-del').addEventListener('click', () => {
         const a = settings().anti;
         if (a.templates.length <= 1) return toastr.info('至少保留一个模板');
         if (!confirm(`删除模板「${a.templates[a.active].name}」？`)) return;
         a.templates.splice(a.active, 1);
         a.active = 0;
         saveSettings();
-        syncSettingsForm();
+        syncTplFields();
     });
-    wrap.querySelector('.rv-tpl-reset').addEventListener('click', () => {
+    $f('.rv-tpl-reset').addEventListener('click', () => {
         if (!confirm('恢复默认的 3 个模板？自定义模板会被覆盖。')) return;
         const a = settings().anti;
         a.templates = structuredClone(ANTI_TEMPLATES);
         a.active = 0;
         saveSettings();
-        syncSettingsForm();
+        syncTplFields();
     });
 
-    wrap.querySelector('.rv-pool-add').addEventListener('click', () => {
-        settings().dice.pools.push({ id: `p${Date.now().toString(36)}`, name: '新词池', enabled: true, items: [] });
+    // ---- dice pools
+    const replayAnim = (node, ms) => {
+        node.classList.remove('is-anim');
+        void node.offsetWidth;
+        node.classList.add('is-anim');
+        clearTimeout(node._at);
+        node._at = setTimeout(() => node.classList.remove('is-anim'), ms);
+    };
+    $f('.rv-pool-add').addEventListener('click', () => {
+        settings().dice.pools.unshift({ id: `p${Date.now().toString(36)}`, name: '新词池', enabled: true, items: [] });
+        editingPool = 0;
         saveSettings();
         renderPools();
     });
-    wrap.querySelector('.rv-pool-reset').addEventListener('click', () => {
+    $f('.rv-pool-reset').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
         if (!confirm('恢复默认词池？自定义词池会被覆盖。')) return;
+        replayAnim(btn, 700);
         settings().dice.pools = structuredClone(DEFAULT_POOLS);
+        editingPool = -1;
         saveSettings();
         renderPools();
     });
+    $f('.rv-pool-foldall').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        const pools = settings().dice.pools;
+        const fold = !pools.every(p => p.fold);
+        for (const p of pools) p.fold = fold;
+        editingPool = -1;
+        replayAnim(btn, 620);
+        saveSettings();
+        renderPools();
+    });
+    const poolsBox = $f('.rv-pools');
+    poolsBox.addEventListener('click', (e) => {
+        const box = e.target.closest('.rv-pool');
+        if (!box) return;
+        const pools = settings().dice.pools;
+        const i = Number(box.dataset.pi);
+        const pool = pools[i];
+        if (!pool) return;
+        if (e.target.closest('.rv-pool-trig')) {
+            pool.fold = !pool.fold;
+            box.classList.toggle('is-fold', pool.fold);
+            saveSettings();
+            syncFoldAll();
+        } else if (e.target.closest('.rv-p-edit')) {
+            editingPool = editingPool === i ? -1 : i;
+            renderPools();
+        } else if (e.target.closest('.rv-p-del')) {
+            if (!confirm(`删除词池「${pool.name || '未命名词池'}」？`)) return;
+            pools.splice(i, 1);
+            editingPool = -1;
+            saveSettings();
+            renderPools();
+        }
+    });
+    poolsBox.addEventListener('input', (e) => {
+        const box = e.target.closest('.rv-pool');
+        if (!box) return;
+        const pool = settings().dice.pools[Number(box.dataset.pi)];
+        if (!pool) return;
+        if (e.target.matches('.rv-pool-rename')) pool.name = e.target.value;
+        else if (e.target.matches('.p-items')) pool.items = e.target.value.split('\n').map(x => x.trim()).filter(Boolean);
+        else return;
+        saveSettings();
+    });
+    poolsBox.addEventListener('change', (e) => {
+        if (!e.target.matches('.p-on')) return;
+        const box = e.target.closest('.rv-pool');
+        const pool = settings().dice.pools[Number(box.dataset.pi)];
+        if (!pool) return;
+        pool.enabled = e.target.checked;
+        box.classList.toggle('is-off', !pool.enabled);
+        saveSettings();
+    });
+    poolsBox.addEventListener('keydown', (e) => {
+        if (e.target.matches('.rv-pool-rename') && (e.key === 'Enter' || e.key === 'Escape')) {
+            e.preventDefault();
+            editingPool = -1;
+            renderPools();
+        }
+    });
+    poolsBox.addEventListener('focusout', (e) => {
+        if (!e.target.matches('.rv-pool-rename')) return;
+        setTimeout(() => {
+            if (editingPool >= 0 && !poolsBox.querySelector('.rv-pool-rename:focus')) {
+                editingPool = -1;
+                renderPools();
+            }
+        }, 80);
+    });
+
+    // ---- previews
+    $f('.rv-run-regex').addEventListener('click', runRegexPreview);
+    $f('.rv-run-inject').addEventListener('click', runInjectPreview);
 
     syncSettingsForm();
+    setTab(uiState().settingsTab || 'general');
+}
+
+function renderDepth(dir) {
+    const form = settingsForm;
+    if (!form) return;
+    const depth = Math.max(0, Math.min(DEPTH_MAX, Number(settings().inject.depth) || 0));
+    const win = form.querySelector('.rv-elev-win');
+    const [minus, plus] = form.querySelectorAll('.rv-elev-btn');
+    minus.disabled = depth <= 0;
+    plus.disabled = depth >= DEPTH_MAX;
+    if (!dir) {
+        win.replaceChildren(el('span', 'rv-elev-num', String(depth)));
+        return;
+    }
+    // elevator: going up, the old number leaves upward and the new one rises from below
+    for (const old of win.querySelectorAll('.rv-elev-num')) {
+        old.className = `rv-elev-num ${dir}-out`;
+        setTimeout(() => old.remove(), 260);
+    }
+    win.appendChild(el('span', `rv-elev-num ${dir}-in`, String(depth)));
+}
+
+function renderTplList() {
+    const form = settingsForm;
+    if (!form) return;
+    const a = settings().anti;
+    const qIn = form.querySelector('.rv-tpl-q');
+    const list = form.querySelector('.rv-tpl-ddl');
+    qIn.placeholder = `搜索模板（共 ${a.templates.length} 个）`;
+    const q = qIn.value.trim().toLowerCase();
+    const hits = a.templates.map((t, i) => ({ t, i }))
+        .filter(({ t }) => !q || String(t.name || '').toLowerCase().includes(q) || String(t.text || '').toLowerCase().includes(q));
+    if (!hits.length) {
+        list.replaceChildren(el('div', 'rv-dd-empty', '没有匹配的模板'));
+        return;
+    }
+    list.replaceChildren(...hits.map(({ t, i }) => {
+        const b = el('button');
+        b.type = 'button';
+        b.dataset.ti = String(i);
+        b.setAttribute('aria-selected', String(i === a.active));
+        const ck = el('span', 'ck');
+        if (i === a.active) ck.innerHTML = SVG.check;
+        b.append(ck, el('span', 'nm', t.name || '(未命名)'));
+        return b;
+    }));
+}
+
+function syncTplFields() {
+    const form = settingsForm;
+    if (!form) return;
+    const a = settings().anti;
+    if (a.active >= a.templates.length) a.active = 0;
+    const t = a.templates[a.active];
+    form.querySelector('.rv-tpl-ddb .ddn').textContent = t.name || '(未命名)';
+    form.querySelector('.rv-tpl-name').value = t.name ?? '';
+    form.querySelector('.rv-tpl-text').value = t.text ?? '';
+    renderTplList();
+}
+
+function syncFoldAll() {
+    const btn = settingsForm?.querySelector('.rv-pool-foldall');
+    if (!btn) return;
+    const pools = settings().dice.pools;
+    btn.classList.toggle('is-folded', pools.length > 0 && pools.every(p => p.fold));
 }
 
 function renderPools() {
     const box = settingsForm?.querySelector('.rv-pools');
     if (!box) return;
-    box.replaceChildren();
     const pools = settings().dice.pools;
-    pools.forEach((pool, i) => {
-        const row = el('div', 'rv-pool');
+    if (editingPool >= pools.length) editingPool = -1;
+    box.replaceChildren(...pools.map((pool, i) => {
+        const card = el('div', `rv-pool${pool.enabled ? '' : ' is-off'}${pool.fold ? ' is-fold' : ''}`);
+        card.dataset.pi = String(i);
         const head = el('div', 'rv-pool-head');
-        const cb = el('input');
+        if (editingPool === i) {
+            const inp = el('input', 'rv-pool-rename');
+            inp.type = 'text';
+            inp.value = pool.name ?? '';
+            inp.placeholder = '词池名';
+            head.appendChild(inp);
+        } else {
+            const trig = el('button', 'rv-pool-trig');
+            trig.type = 'button';
+            trig.title = '点击折叠 / 展开';
+            trig.innerHTML = SVG.chev;
+            trig.appendChild(el('span', 'rv-pool-title', pool.name || '未命名词池'));
+            head.appendChild(trig);
+        }
+        const edit = el('button', `rv-pool-ic rv-p-edit${editingPool === i ? ' is-on' : ''}`);
+        edit.type = 'button';
+        edit.title = '重命名';
+        edit.innerHTML = SVG.pencil;
+        const del = el('button', 'rv-pool-ic rv-p-del');
+        del.type = 'button';
+        del.title = '删除词池';
+        del.innerHTML = SVG.trash;
+        const sw = el('label', 'rv-sw');
+        sw.title = '启用 / 停用该词池';
+        const cb = el('input', 'p-on');
         cb.type = 'checkbox';
         cb.checked = !!pool.enabled;
-        const name = el('input', 'text_pole rv-pool-name');
-        name.value = pool.name;
-        const del = el('div', 'menu_button', '删除');
-        head.append(cb, name, del);
-        const ta = el('textarea', 'text_pole');
-        ta.rows = 4;
+        sw.append(cb, el('i'));
+        head.append(edit, del, sw);
+
+        const body = el('div', 'rv-pool-body');
+        const taWrap = el('div', 'rv-ta-box');
+        taWrap.dataset.minH = '92';
+        const ta = el('textarea', 'rv-ta rv-resizable p-items');
+        ta.style.height = '92px';
         ta.placeholder = pool.id === 'style' ? '一行一个，格式：作者｜风格特征' : '一行一个';
         ta.value = (pool.items || []).join('\n');
-        cb.addEventListener('change', () => { pool.enabled = cb.checked; saveSettings(); });
-        name.addEventListener('input', () => { pool.name = name.value; saveSettings(); });
-        ta.addEventListener('input', () => { pool.items = ta.value.split('\n').map(x => x.trim()).filter(Boolean); saveSettings(); });
-        del.addEventListener('click', () => {
-            if (!confirm(`删除词池「${pool.name}」？`)) return;
-            pools.splice(i, 1);
-            saveSettings();
-            renderPools();
-        });
-        row.append(head, ta);
-        box.appendChild(row);
-    });
+        const grip = el('div', 'rv-ta-grip');
+        grip.title = '上下拖动调高（双击回默认高）';
+        taWrap.append(ta, grip);
+        body.appendChild(taWrap);
+        card.append(head, body);
+        return card;
+    }));
+    syncFoldAll();
+    if (editingPool >= 0) {
+        const inp = box.querySelector(`.rv-pool[data-pi="${editingPool}"] .rv-pool-rename`);
+        if (inp) { inp.focus({ preventScroll: true }); inp.select(); }
+    }
 }
 
 function syncSettingsForm() {
-    const wrap = settingsForm;
-    if (!wrap) return;
+    const form = settingsForm;
+    if (!form) return;
     const s = settings();
-    for (const input of wrap.querySelectorAll('[data-rv]')) {
+    for (const input of form.querySelectorAll('[data-rv]')) {
         const v = getPath(s, input.dataset.rv);
         if (input.type === 'checkbox') input.checked = !!v;
         else input.value = v ?? '';
     }
-    const a = s.anti;
-    if (a.active >= a.templates.length) a.active = 0;
-    const tplSel = wrap.querySelector('.rv-tpl-select');
-    tplSel.replaceChildren(...a.templates.map((t, i) => {
-        const o = el('option', '', t.name || '(未命名)');
-        o.value = String(i);
-        return o;
-    }));
-    tplSel.value = String(a.active);
-    wrap.querySelector('.rv-tpl-name').value = a.templates[a.active].name;
-    wrap.querySelector('.rv-tpl-text').value = a.templates[a.active].text;
+    for (const seg of form.querySelectorAll('.rv-seg[data-seg]')) {
+        const v = String(getPath(s, seg.dataset.seg));
+        for (const b of seg.querySelectorAll('button')) b.classList.toggle('is-on', b.dataset.v === v);
+    }
+    if (Number(s.inject.depth) > DEPTH_MAX) s.inject.depth = DEPTH_MAX;
+    renderDepth();
+    syncTplFields();
     renderPools();
+    if (form.querySelector('.rv-sec.is-on')?.dataset.sec === 'preview') runPreviews();
 }
 
 function registerCommand() {
