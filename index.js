@@ -1883,6 +1883,14 @@ function buildBar() {
         <div class="rv-bpv-meta"></div>
         <pre class="rv-bpv-out"></pre>
     </div>
+    <div class="rv-beam-static" aria-hidden="true">
+        <div class="rv-bs-glow"><div class="rv-bs-blur"><div class="rv-bs-ring"><div class="rv-bs-spin"></div></div></div></div>
+        <div class="rv-bs-rim"><div class="rv-bs-spin"></div></div>
+    </div>
+    <div class="rv-beam-orbit" aria-hidden="true">
+        <div class="rv-bo-glow"><div class="rv-bo-aura"></div></div>
+        <div class="rv-bo-rim"><div class="rv-bo-line"></div></div>
+    </div>
     <div class="rv-bar-row">
         <button type="button" class="rv-bc rv-bc-vault" title="打开 / 关闭回复储存库"><i class="rv-dot"></i>📦<b class="rv-bc-count">0</b></button>
         <button type="button" class="rv-bc" data-key="anti">防重</button>
