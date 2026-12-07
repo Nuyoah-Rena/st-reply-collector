@@ -42,7 +42,11 @@ const ANTI_TEMPLATES = [
     },
 ];
 
-const DICE_TEMPLATE = `[灵感卡｜可选，仅本次有效，勿在正文中提及]
+const DICE_TEMPLATE = `[灵感卡｜仅本次有效，勿在正文中提及]
+下面几张灵感卡供参考：至少挑选一张（也可以巧妙组合两张，不必全用）自然融入当前情境；仅当全部卡片都与人设或既定剧情严重冲突时，才允许放弃并改用你自己想到的新走向替代，严禁硬凹或狗血。
+{灵感卡}`;
+/** Previous default, upgraded in place if the user never edited it. */
+const DICE_TEMPLATE_V1 = `[灵感卡｜可选，仅本次有效，勿在正文中提及]
 下面几张灵感卡供参考：最多挑一张自然地融入当前情境；如果都不合适，可以全部放弃——放弃完全没问题。不要为用而用，不要生硬或狗血，人设与既定剧情优先。
 {灵感卡}`;
 
@@ -96,8 +100,8 @@ const DEFAULT_POOLS = [
 
 function defaults() {
     return {
+        enabled: true, // master switch
         autoStore: true,
-        showFab: true,
         maxPerChat: 50,
         inject: { depth: 0, role: 'system' },
         anti: {
@@ -154,6 +158,8 @@ function settings() {
     deepFill(s, defaults());
     if (!Array.isArray(s.anti.templates) || !s.anti.templates.length) s.anti.templates = structuredClone(ANTI_TEMPLATES);
     if (!Array.isArray(s.dice.pools)) s.dice.pools = structuredClone(DEFAULT_POOLS);
+    if (s.dice.template === DICE_TEMPLATE_V1) s.dice.template = DICE_TEMPLATE;
+    if ('showFab' in s) delete s.showFab; // option removed in 2.3
     return s;
 }
 
@@ -301,19 +307,29 @@ function migrateV1() {
 
 // ------------------------------------------------------------------ anti-repeat
 
-function extractSummary(text) {
+function extractSummary(text, regexSrc) {
+    return extractSummaryDetail(text, regexSrc).text;
+}
+
+/** @returns {{text:string, status:'hit'|'miss'|'error', error?:string}} */
+function extractSummaryDetail(text, regexSrc) {
     const s = settings().anti;
     const maxChars = Math.max(50, Number(s.maxChars) || 400);
     let out = '';
+    let status = 'miss';
+    let error;
     try {
-        const re = new RegExp(s.regex, 'gi');
+        const re = new RegExp(regexSrc ?? s.regex, 'gi');
         let m, last = null;
         while ((m = re.exec(text)) !== null) {
             last = m;
             if (m[0] === '') re.lastIndex++;
         }
         if (last) out = (last[1] ?? last[0]).trim();
+        if (out) status = 'hit';
     } catch (e) {
+        status = 'error';
+        error = e.message;
         console.warn(`[${MODULE}] bad summary regex`, e);
     }
     if (!out) {
@@ -326,19 +342,22 @@ function extractSummary(text) {
             .trim();
     }
     out = out.replace(/\s+/g, ' ');
-    return out.length > maxChars ? `${out.slice(0, maxChars)}…` : out;
+    return { text: out.length > maxChars ? `${out.slice(0, maxChars)}…` : out, status, error };
 }
 
-function buildAntiBlock(mesId) {
+function buildAntiBlock(mesId, extraTexts = []) {
     const s = settings().anti;
     const v = vault();
-    if (!v) return { text: '', count: 0 };
     const anchor = anchorOf(mesId);
     const max = Math.max(1, Number(s.maxItems) || 3);
     const summaries = [];
-    for (const e of v.entries) { // entries are newest first
-        if (e.mesId !== mesId || e.anchor !== anchor) continue; // same floor only (no cross-floor pins)
-        const sum = extractSummary(e.text);
+    // extraTexts (preview only): replies a real swipe would store first, newest first
+    const texts = [...extraTexts];
+    for (const e of v?.entries ?? []) { // entries are newest first
+        if (e.mesId === mesId && e.anchor === anchor) texts.push(e.text); // same floor only (no cross-floor pins)
+    }
+    for (const t of texts) {
+        const sum = extractSummary(t);
         if (sum && !summaries.includes(sum)) summaries.push(sum);
         if (summaries.length >= max) break;
     }
@@ -373,7 +392,7 @@ function formatCard(pool, item) {
     return `${pool.name}：${item}`;
 }
 
-function rollDice() {
+function rollDice(dry = false) {
     const d = settings().dice;
     const pools = d.pools.filter(p => p.enabled && Array.isArray(p.items) && p.items.some(x => String(x).trim()));
     if (!pools.length) return [];
@@ -389,7 +408,7 @@ function rollDice() {
         raw.push(choice);
         picked.push(formatCard(pool, choice));
     }
-    localStorage.setItem(LS_RECENT, JSON.stringify([raw, ...recentRolls].slice(0, 10)));
+    if (!dry) localStorage.setItem(LS_RECENT, JSON.stringify([raw, ...recentRolls].slice(0, 10)));
     return picked;
 }
 
@@ -451,6 +470,114 @@ function onSettingsReady(data) {
     console.debug(`[${MODULE}] override applied`, data.type);
 }
 
+// ------------------------------------------------------------------ master switch & previews
+
+function onMasterSwitch() {
+    if (!settings().enabled) {
+        clearInjection();
+        pendingOverride = false;
+        lastRoll = null;
+        revealOpen = false;
+        toastr.info('回复储存库已关闭：不再存库、注入或覆盖参数。');
+    }
+    syncToggles();
+    renderInfo();
+}
+
+/** Sample text for previews: latest AI reply, else the vault entry on screen. */
+function previewSample() {
+    const last = lastBotMessage();
+    if (last && String(last.message.mes ?? '').trim()) return { text: last.message.mes, label: `最新 AI 回复（#${last.mesId}）` };
+    const list = sortedEntries();
+    const entry = list.find(e => e.id === curId) ?? list[0];
+    if (entry) return { text: entry.text, label: `储存库当前条目（#${entry.mesId}）` };
+    return null;
+}
+
+const pvLine = (text, cls = '') => el('div', `rv-pv-line ${cls}`.trim(), text);
+const pvPre = (text) => el('pre', 'rv-pv-pre', text);
+
+function renderRegexPreview(regexSrc) {
+    const sample = previewSample();
+    if (!sample) return [pvLine('没有可用样本：当前聊天没有 AI 回复，储存库也是空的。', 'is-warn')];
+    const r = extractSummaryDetail(sample.text, regexSrc);
+    const head = r.status === 'hit'
+        ? pvLine(`✅ 正则命中（${r.text.length} 字）`, 'is-ok')
+        : r.status === 'error'
+            ? pvLine(`❌ 正则报错：${r.error}（实际会退化为去标签正文截取）`, 'is-bad')
+            : pvLine('⚠️ 未命中，退化为去标签正文截取', 'is-warn');
+    return [head, pvLine(`样本：${sample.label}`, 'is-dim'), pvPre(r.text || '（空）')];
+}
+
+function renderInjectPreview() {
+    const s = settings();
+    const out = [];
+    if (!s.enabled) out.push(pvLine('⏸ 总开关已关闭：实际不会注入或覆盖任何内容。以下按开启时模拟。', 'is-warn'));
+    out.push(pvLine('按「下一次 swipe / 重roll」模拟；本预览不写入储存库，也不记入骰子防重复历史。', 'is-dim'));
+
+    const parts = [];
+    // anti-repeat
+    const last = lastBotMessage();
+    if (!s.anti.enabled) {
+        out.push(pvLine('防重：未启用', 'is-dim'));
+    } else if (!last) {
+        out.push(pvLine('防重：最后一楼不是 AI 回复，划卡时不会注入', 'is-warn'));
+    } else {
+        const cur = typeof last.message.mes === 'string' ? last.message.mes : '';
+        const others = Array.isArray(last.message.swipes) ? last.message.swipes.filter(t => typeof t === 'string' && t !== cur).reverse() : [];
+        const stored = (vault()?.entries ?? []).filter(e => e.mesId === last.mesId && e.anchor === anchorOf(last.mesId)).length;
+        const anti = buildAntiBlock(last.mesId, [cur, ...others].filter(t => t.trim()));
+        if (anti.text) {
+            parts.push(anti.text);
+            out.push(pvLine(`防重：${anti.count} 条摘要（本楼已存 ${stored} 条 + 当前楼层的回复）`, 'is-ok'));
+        } else {
+            out.push(pvLine('防重：没有提取到摘要，不会注入', 'is-warn'));
+        }
+    }
+    // dice
+    if (!s.dice.enabled) {
+        out.push(pvLine('🎲走向：未启用', 'is-dim'));
+    } else {
+        const cards = rollDice(true);
+        const block = buildDiceBlock(cards);
+        if (block) parts.push(block);
+        const prob = Math.max(0, Math.min(100, Number(s.dice.prob) || 0));
+        out.push(cards.length
+            ? pvLine(`🎲走向：模拟抽到 ${cards.length} 张（实际触发概率 ${prob}%，预览按必中处理）`, 'is-ok')
+            : pvLine('🎲走向：没有启用的词池，抽不出卡', 'is-warn'));
+    }
+
+    const inj = s.inject;
+    const depth = Math.max(0, Math.min(10, Number(inj.depth) || 0));
+    const role = ROLES[inj.role] !== undefined ? inj.role : 'system';
+    out.push(pvLine(`注入位置：深度 ${depth} · 角色 ${role}（只在这一次请求里，生成结束即清除）`));
+    out.push(pvPre(parts.join('\n\n') || '（无注入文本）'));
+
+    // override
+    const o = s.override;
+    if (!o.enabled) {
+        out.push(pvLine('⚡覆盖：未启用', 'is-dim'));
+    } else {
+        const lines = [];
+        for (const key of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty']) {
+            const raw = String(o[key] ?? '').trim();
+            if (raw === '') continue;
+            lines.push(Number.isFinite(Number(raw)) ? `${key}: ${Number(raw)}` : `${key}: ${raw}  ← 不是数字，会被跳过`);
+        }
+        let yamlNote = '';
+        try {
+            const extra = parseYaml(o.yaml);
+            if (extra && Object.keys(extra).length) lines.push(SillyTavern.libs.yaml.stringify(extra).trim());
+        } catch (e) {
+            yamlNote = `附加字段 YAML 有误，会被跳过：${e.message}`;
+        }
+        out.push(pvLine('⚡覆盖：只作用于 swipe / 重roll 这一次请求；自定义（OpenAI 兼容）来源会合并进「附加参数」', 'is-ok'));
+        if (yamlNote) out.push(pvLine(`❌ ${yamlNote}`, 'is-bad'));
+        out.push(pvPre(lines.join('\n') || '（没有填写任何覆盖值）'));
+    }
+    return out;
+}
+
 // ------------------------------------------------------------------ generation events
 
 function onGenerationStarted(type, _options, dryRun) {
@@ -468,6 +595,11 @@ function onGenerationStarted(type, _options, dryRun) {
     }, 15000);
 
     const s = settings();
+    if (!s.enabled) { // master switch off: no storing, no injection, no override
+        lastRoll = null;
+        renderInfo();
+        return;
+    }
     const isReroll = type === 'swipe' || type === 'regenerate';
     const last = lastBotMessage();
 
@@ -485,7 +617,7 @@ function onGenerationStarted(type, _options, dryRun) {
     }
 
     let cards = [];
-    if (s.dice.enabled && (isReroll || s.dice.everyTurn)) {
+    if (s.dice.enabled && type !== 'impersonate' && (isReroll || s.dice.everyTurn)) { // never steer user impersonation
         const prob = Math.max(0, Math.min(100, Number(s.dice.prob) || 0));
         if (Math.random() * 100 < prob) cards = rollDice();
         const block = buildDiceBlock(cards);
@@ -522,6 +654,7 @@ function onGenerationFinished(generationId) {
 }
 
 function onMessageReceived() {
+    if (!settings().enabled) return;
     cleanupStale();
 }
 
@@ -719,6 +852,7 @@ function buildPanel() {
         <button type="button" class="rv-toggle" data-key="override">⚡覆盖</button>
         <span class="rv-live rv-hidden"><i class="rv-dot"></i>生成中</span>
     </div>
+    <button type="button" class="rv-off-note rv-hidden">⏸ 插件已关闭：不存库、不注入、不覆盖 · 点这里去开启</button>
 
     <div class="rv-fontbox rv-hidden">
         <label>字号 <input type="range" class="rv-font-size" min="11" max="26" step="1"><span class="rv-font-size-val"></span></label>
@@ -806,6 +940,7 @@ function buildPanel() {
         curId = null;
         renderList();
     });
+    q('.rv-off-note').addEventListener('click', () => setSettingsView(true, 'general'));
     q('.rv-gear').addEventListener('click', () => setSettingsView(!panel.classList.contains('rv-settings-mode')));
     q('.rv-font-btn').addEventListener('click', (e) => {
         const on = e.currentTarget.classList.toggle('is-on');
@@ -1229,6 +1364,8 @@ function syncToggles() {
     for (const t of panel.querySelectorAll('.rv-toggle')) {
         t.classList.toggle('rv-on', !!s[t.dataset.key]?.enabled);
     }
+    panel.classList.toggle('rv-off', !s.enabled);
+    panel.querySelector('.rv-off-note').classList.toggle('rv-hidden', !!s.enabled);
 }
 
 function renderInfo() {
@@ -1426,7 +1563,7 @@ function updateFab() {
     const fab = document.getElementById(FAB_ID);
     if (!fab) return;
     const minimized = document.getElementById(PILL_ID)?.classList.contains('open');
-    fab.classList.toggle('rv-hidden', !settings().showFab || !!minimized);
+    fab.classList.toggle('rv-hidden', !!minimized);
 }
 
 function buildWandItem() {
@@ -1471,9 +1608,10 @@ function buildSettings() {
         </div>
 
         <section class="rv-sec" data-sec="general">
+            <label class="checkbox_label rv-master"><input type="checkbox" data-rv="enabled"> <b>启用插件（总开关）</b></label>
+            <div class="rv-hint">关闭后不再自动存库、不注入防重 / 灵感卡、不覆盖参数；储存库里已有的条目照常可看、可复制。</div>
             <h4>储存库</h4>
             <label class="checkbox_label"><input type="checkbox" data-rv="autoStore"> swipe / 重roll 时自动储存</label>
-            <label class="checkbox_label"><input type="checkbox" data-rv="showFab"> 显示悬浮按钮</label>
             <label>每个聊天最多保留（未钉住）<input type="number" class="text_pole rv-num" data-rv="maxPerChat" min="1" max="500"> 条</label>
             <h4>注入位置（防重 + 灵感卡共用）</h4>
             <label>深度 <select class="text_pole rv-sel" data-rv="inject.depth" data-type="number">
@@ -1482,14 +1620,21 @@ function buildSettings() {
             <label>角色 <select class="text_pole rv-sel" data-rv="inject.role">
                 <option value="system">system</option><option value="user">user</option>
             </select></label>
+            <div class="rv-sec-sub">验证</div>
+            <div class="menu_button rv-preview-inject">👀 预览将发送的注入</div>
+            <div class="rv-preview-out rv-hidden" data-for="inject"></div>
         </section>
 
         <section class="rv-sec" data-sec="anti">
             <h4>防重复注入（仅 swipe / 重roll）</h4>
             <label class="checkbox_label"><input type="checkbox" data-rv="anti.enabled"> 启用</label>
             <label>最多注入 <input type="number" class="text_pole rv-num" data-rv="anti.maxItems" min="1" max="10"> 条，每条最多 <input type="number" class="text_pole rv-num" data-rv="anti.maxChars" min="50" max="2000"> 字</label>
-            <label>摘要提取正则（第 1 个捕获组；匹配不到就用去标签后的正文开头）
-                <input type="text" class="text_pole" data-rv="anti.regex"></label>
+            <label>摘要提取正则（第 1 个捕获组；匹配不到就用去标签后的正文开头）</label>
+            <div class="rv-regex-row">
+                <input type="text" class="text_pole" data-rv="anti.regex">
+                <div class="menu_button rv-preview-regex" title="拿最新 AI 回复试跑一次">👀 预览</div>
+            </div>
+            <div class="rv-preview-out rv-hidden" data-for="regex"></div>
             <div class="rv-sec-sub">话术模板（{摘要} = 旧回复摘要列表）</div>
             <div class="rv-tpl-row">
                 <select class="text_pole rv-tpl-select"></select>
@@ -1499,6 +1644,8 @@ function buildSettings() {
             </div>
             <input type="text" class="text_pole rv-tpl-name" placeholder="模板名">
             <textarea class="text_pole rv-tpl-text" rows="9" placeholder="用 {摘要} 表示旧回复摘要列表"></textarea>
+            <div class="menu_button rv-preview-inject">👀 预览将发送的注入</div>
+            <div class="rv-preview-out rv-hidden" data-for="inject"></div>
         </section>
 
         <section class="rv-sec" data-sec="dice">
@@ -1506,7 +1653,7 @@ function buildSettings() {
             <label class="checkbox_label"><input type="checkbox" data-rv="dice.enabled"> 启用</label>
             <label class="checkbox_label"><input type="checkbox" data-rv="dice.everyTurn"> 普通发送也触发（默认仅 swipe / 重roll）</label>
             <label class="checkbox_label"><input type="checkbox" data-rv="dice.secret"> 保密模式（抽到什么先不显示）</label>
-            <label>触发概率 <input type="number" class="text_pole rv-num" data-rv="dice.prob" min="0" max="100"> %，每次发 <input type="number" class="text_pole rv-num" data-rv="dice.cards" min="1" max="5"> 张（每组最多 1 张）</label>
+            <label>触发概率 <input type="number" class="text_pole rv-num" data-rv="dice.prob" min="0" max="100"> %，每次发 <input type="number" class="text_pole rv-num" data-rv="dice.cards" min="1" max="10"> 张（每组最多 1 张）</label>
             <label>最近 <input type="number" class="text_pole rv-num" data-rv="dice.noRepeat" min="0" max="10"> 次抽过的不再抽</label>
             <div class="rv-sec-sub">话术模板（{灵感卡} = 抽到的卡片列表）</div>
             <textarea class="text_pole" rows="6" data-rv="dice.template"></textarea>
@@ -1516,6 +1663,8 @@ function buildSettings() {
                 <div class="menu_button rv-pool-add">＋ 新词池</div>
                 <div class="menu_button rv-pool-reset">↺ 恢复默认词池</div>
             </div>
+            <div class="menu_button rv-preview-inject">👀 预览将发送的注入</div>
+            <div class="rv-preview-out rv-hidden" data-for="inject"></div>
         </section>
 
         <section class="rv-sec" data-sec="override">
@@ -1577,8 +1726,22 @@ function buildSettings() {
             else value = input.value;
             setPath(settings(), path, value);
             saveSettings();
-            if (path === 'showFab') updateFab();
+            if (path === 'enabled') onMasterSwitch();
             syncToggles();
+        });
+    }
+
+    // previews
+    wrap.querySelector('.rv-preview-regex').addEventListener('click', () => {
+        const out = wrap.querySelector('.rv-preview-out[data-for="regex"]');
+        out.replaceChildren(...renderRegexPreview(wrap.querySelector('[data-rv="anti.regex"]').value));
+        out.classList.remove('rv-hidden');
+    });
+    for (const btn of wrap.querySelectorAll('.rv-preview-inject')) {
+        btn.addEventListener('click', () => {
+            const out = btn.nextElementSibling;
+            out.replaceChildren(...renderInjectPreview());
+            out.classList.remove('rv-hidden');
         });
     }
 
