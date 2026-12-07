@@ -1413,8 +1413,8 @@
     margin: 0;
     padding: 9px 10px 4px;
     font-family: inherit;
-    font-size: 13px;
-    line-height: 1.6;
+    font-size: 16px; /* 与各页编辑框（.rv-ta）一致 */
+    line-height: 1.55;
     white-space: pre-wrap;
     word-break: break-word;
     overflow-y: auto;
