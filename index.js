@@ -748,12 +748,12 @@ function buildInjectPreview() {
         try {
             const extra = parseYaml(o.yaml);
             if (extra && Object.keys(extra).length) lines.push(SillyTavern.libs.yaml.stringify(extra).trim());
-            tags.push(['⚡覆盖已启', 'ok']);
+            tags.push(['⚡️覆盖已启', 'ok']);
         } catch (e) {
             lines.push(`（附加字段 YAML 有误，会被跳过：${e.message}）`);
-            tags.push(['⚡覆盖：YAML 有误', 'bad']);
+            tags.push(['⚡️覆盖：YAML 有误', 'bad']);
         }
-        const block = `[⚡单次参数覆盖｜不进提示词，随本次请求发送]\n${lines.join('\n') || '（没有填写任何覆盖值）'}`;
+        const block = `[⚡️单次参数覆盖｜不进提示词，随本次请求发送]\n${lines.join('\n') || '（没有填写任何覆盖值）'}`;
         text = text ? `${text}\n\n${block}` : block;
     }
     return { tags, text };
@@ -1063,7 +1063,7 @@ function buildPanel() {
     <div class="rv-toggles">
         <button type="button" class="rv-toggle" data-key="anti">防重</button>
         <button type="button" class="rv-toggle" data-key="dice">🎲走向</button>
-        <button type="button" class="rv-toggle" data-key="override">⚡覆盖</button>
+        <button type="button" class="rv-toggle" data-key="override"><span class="rv-emo">⚡️</span>覆盖</button>
         <button type="button" class="rv-toggle rv-note-btn" aria-expanded="false" title="场外意见 / 纠错：下次 swipe 或重roll 时发给 AI">💬意见<b class="rv-note-left"></b></button>
         <span class="rv-live rv-hidden"><i class="rv-dot"></i>生成中</span>
     </div>
@@ -1672,7 +1672,7 @@ function renderInfo() {
             : `🎲 ${lastRoll.cards.map(c => c.split('：')[1]?.split('（')[0] ?? c).join(' / ')}`);
     }
     if (lastRoll.note) bits.push('💬意见');
-    if (lastRoll.override) bits.push('⚡覆盖');
+    if (lastRoll.override) bits.push('⚡️覆盖');
     info.querySelector('.rv-info-txt').textContent = `本轮：${bits.join(' · ') || '无注入'}`;
     info.classList.remove('rv-hidden');
     info.classList.toggle('is-open', revealOpen);
@@ -1692,7 +1692,7 @@ function lastRollBits(reveal) {
             : `🎲 ${lastRoll.cards.map(c => c.split('：')[1]?.split('（')[0] ?? c).join(' / ')}`);
     }
     if (lastRoll.note) bits.push('💬意见');
-    if (lastRoll.override) bits.push('⚡覆盖');
+    if (lastRoll.override) bits.push('⚡️覆盖');
     return bits.join(' · ') || '无注入';
 }
 
@@ -1910,7 +1910,7 @@ function buildBar() {
         <button type="button" class="rv-bc rv-bc-vault" title="打开 / 关闭回复储存库"><i class="rv-dot"></i>📦<b class="rv-bc-count">0</b></button>
         <button type="button" class="rv-bc" data-key="anti">防重</button>
         <button type="button" class="rv-bc" data-key="dice" title="灵感卡走向">🎲</button>
-        <button type="button" class="rv-bc" data-key="override" title="划卡单次覆盖">⚡</button>
+        <button type="button" class="rv-bc" data-key="override" title="划卡单次覆盖"><span class="rv-emo">⚡️</span></button>
         <button type="button" class="rv-bc rv-note-btn" title="场外意见 / 纠错">💬意见<b class="rv-note-left"></b></button>
         <button type="button" class="rv-bc rv-bc-pv" title="本轮注入 / 试拼下一轮">👀</button>
         <button type="button" class="rv-bc rv-bc-off" title="点一下开启">⏸ 储存库已关 · 开启</button>
@@ -2070,7 +2070,7 @@ function buildSettings() {
             <button type="button" class="rv-tab" data-tab="general">通用</button>
             <button type="button" class="rv-tab" data-tab="anti">防重</button>
             <button type="button" class="rv-tab" data-tab="dice">🎲走向</button>
-            <button type="button" class="rv-tab" data-tab="override">⚡覆盖</button>
+            <button type="button" class="rv-tab" data-tab="override"><span class="rv-emo">⚡️</span>覆盖</button>
             <button type="button" class="rv-tab" data-tab="preview">👀预览</button>
         </div>
         <div class="rv-form-body">

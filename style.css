@@ -2000,3 +2000,12 @@
     scrollbar-width: thin;
     scrollbar-color: var(--rv-line-hi) transparent;
 }
+
+/* ⚡ 用彩色 Emoji：主题字体自带黑白 ⚡ 字形时，会把它画成线条图标 */
+#reply-vault-panel .rv-emo,
+#reply-vault-bar .rv-emo,
+.rv-form .rv-emo {
+    font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif !important; /* 主题若用 !important 统一字体也压得住 */
+    font-style: normal;
+    font-weight: 400;
+}
