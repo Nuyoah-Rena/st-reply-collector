@@ -827,7 +827,7 @@
     color: var(--rv-ink);
 }
 #reply-vault-panel .rv-form input[type="checkbox"] { accent-color: var(--rv-acc); flex: none; }
-/* 勾的颜色：主题没给勾色时用面板强调色兜底 */
+/* 勾用面板主题色（强调色），不用酒馆勾色——有些主题里是白勾，看不清 */
 #reply-vault-panel .rv-form input[type="checkbox"]::before {
-    box-shadow: inset 1em 1em var(--SmartThemeCheckboxTickColor, var(--rv-acc));
+    box-shadow: inset 1em 1em var(--rv-acc);
 }
