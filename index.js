@@ -1655,7 +1655,7 @@ function buildSettings() {
             </div>
             <div class="rv-sec-hd">注入位置（防重 + 灵感卡共用）</div>
             <div class="rv-row">
-                <div class="rv-row-lbl">注入深度<small>0 = 聊天末尾，数字越大越靠前</small></div>
+                <div class="rv-row-lbl">注入深度<small>数字越小越靠底部、权重越高（0 = 紧贴末尾）</small></div>
                 <div class="rv-elev">
                     <button type="button" class="rv-elev-btn" data-step="-1" aria-label="深度减 1">${SVG.minus}</button>
                     <div class="rv-elev-win" aria-live="polite"><span class="rv-elev-num">0</span></div>
