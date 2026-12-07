@@ -101,6 +101,8 @@ const DEFAULT_POOLS = [
 function defaults() {
     return {
         enabled: true, // master switch
+        showBar: true, // quick bar above the chat input
+        showFab: true, // floating box button
         autoStore: true,
         maxPerChat: 15,
         inject: { depth: 0, role: 'system' },
@@ -146,6 +148,9 @@ let revealOpen = false;
 /** @type {{stopped:boolean, before:Set<string>}|null} a swipe / regenerate that carried the 💬 note */
 let noteRun = null;
 let noteOpen = false;
+const BAR_ID = 'reply-vault-bar';
+let barPop = null;       // quick bar popover: 'note' | 'pv' | null
+let barPvMode = 'last';  // 👀: 'last' = what was just sent, 'next' = dry run of the next swipe
 const NOTE_KEEP = 3;
 
 function deepFill(target, source) {
@@ -163,7 +168,6 @@ function settings() {
     if (!Array.isArray(s.anti.templates) || !s.anti.templates.length) s.anti.templates = structuredClone(ANTI_TEMPLATES);
     if (!Array.isArray(s.dice.pools)) s.dice.pools = structuredClone(DEFAULT_POOLS);
     if (s.dice.template === DICE_TEMPLATE_V1) s.dice.template = DICE_TEMPLATE;
-    if ('showFab' in s) delete s.showFab; // option removed in 2.3
     if (!s.capV2) { // 2.5: default cap 50 -> 15 (keeps the vault, and the chat file, small)
         if (Number(s.maxPerChat) === 50) s.maxPerChat = 15;
         s.capV2 = true;
@@ -356,7 +360,18 @@ function extractSummary(text, regexSrc) {
     return extractSummaryDetail(text, regexSrc).text;
 }
 
-/** @returns {{text:string, status:'hit'|'miss'|'error', error?:string}} */
+/** Long text without a summary tag: 40% head + 30% middle + 30% tail, joined by [……], at most maxChars. */
+function sliceHeadMidTail(text, maxChars) {
+    const SEP = ' […] ';
+    const budget = Math.max(30, maxChars - SEP.length * 2);
+    const head = Math.round(budget * 0.4);
+    const mid = Math.round(budget * 0.3);
+    const tail = budget - head - mid;
+    const midStart = Math.max(head, Math.min(text.length - tail - mid, Math.floor((text.length - mid) / 2)));
+    return [text.slice(0, head).trim(), text.slice(midStart, midStart + mid).trim(), text.slice(text.length - tail).trim()].join(SEP);
+}
+
+/** @returns {{text:string, status:'hit'|'miss'|'error', error?:string, sliced?:boolean}} */
 function extractSummaryDetail(text, regexSrc) {
     const s = settings().anti;
     const maxChars = Math.max(50, Number(s.maxChars) || 400);
@@ -379,7 +394,10 @@ function extractSummaryDetail(text, regexSrc) {
     }
     if (!out) {
         out = text
-            .replace(/<bbi_image>[\s\S]*?<\/bbi_image>/gi, '')
+            .replace(/<bbi_image>[\s\S]*?<\/bbi_image>/gi, '') // 柏宝绘 image tags
+            .replace(/<details[\s\S]*?<\/details>/gi, '') // folded status bars
+            .replace(/<style[\s\S]*?<\/style>/gi, '')
+            .replace(/<script[\s\S]*?<\/script>/gi, '')
             .replace(/【状态栏开始】[\s\S]*?【状态栏结束】/g, '')
             .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
             .replace(/<[^>]+>/g, '')
@@ -387,7 +405,9 @@ function extractSummaryDetail(text, regexSrc) {
             .trim();
     }
     out = out.replace(/\s+/g, ' ');
-    return { text: out.length > maxChars ? `${out.slice(0, maxChars)}…` : out, status, error };
+    if (out.length <= maxChars) return { text: out, status, error };
+    if (status === 'hit') return { text: `${out.slice(0, maxChars)}…`, status, error };
+    return { text: sliceHeadMidTail(out, maxChars), status, error, sliced: true };
 }
 
 function buildAntiBlock(mesId, extraTexts = []) {
@@ -521,7 +541,10 @@ function settleNote(run) {
     const v = vault();
     if (!v?.note) return;
     v.note.left = (Number(v.note.left) || 1) - 1;
-    if (v.note.left <= 0) delete v.note;
+    if (v.note.left <= 0) {
+        delete v.note;
+        if (barPop === 'note') barPop = null; // used up: fold the quick bar box
+    }
     saveVault();
     syncNoteUI(true);
 }
@@ -595,6 +618,7 @@ function onMasterSwitch() {
         pendingOverride = false;
         lastRoll = null;
         revealOpen = false;
+        barPop = null;
         toastr.info('回复储存库已关闭：不再存库、注入或覆盖参数。');
     }
     syncToggles();
@@ -635,8 +659,8 @@ function runRegexPreview() {
     const head = r.status === 'hit'
         ? [`✅ 正则命中 · ${r.text.length} 字`, 'ok']
         : r.status === 'error'
-            ? [`❌ 正则报错：${r.error}`, 'bad']
-            : ['⚠️ 未命中 · 退化为去标签正文截取', 'warn'];
+            ? [`❌ 正则报错：${r.error}${r.sliced ? ' · 已退化为首中尾切片' : ''}`, 'bad']
+            : [r.sliced ? `⚠️ 未命中 · 退化为首中尾切片（${r.text.length}字）` : `⚠️ 未命中 · 退化为去标签正文（${r.text.length}字）`, 'warn'];
     pvTags(meta, [head, [`样本：${sample.label}`]]);
     out.textContent = r.text || '（空）';
 }
@@ -644,6 +668,13 @@ function runRegexPreview() {
 function runInjectPreview() {
     const form = settingsForm;
     if (!form) return;
+    const { tags, text } = buildInjectPreview();
+    pvTags(form.querySelector('.rv-inject-meta'), tags);
+    form.querySelector('.rv-inject-out').textContent = text || '（当前没有启用任何注入项）';
+}
+
+/** Dry run of what the next swipe would send: nothing is stored, the dice history is untouched. */
+function buildInjectPreview() {
     const s = settings();
     const tags = [];
     const parts = [];
@@ -710,8 +741,7 @@ function runInjectPreview() {
         const block = `[⚡单次参数覆盖｜不进提示词，随本次请求发送]\n${lines.join('\n') || '（没有填写任何覆盖值）'}`;
         text = text ? `${text}\n\n${block}` : block;
     }
-    pvTags(form.querySelector('.rv-inject-meta'), tags);
-    form.querySelector('.rv-inject-out').textContent = text || '（当前没有启用任何注入项）';
+    return { tags, text };
 }
 
 // ------------------------------------------------------------------ generation events
@@ -835,7 +865,7 @@ function onChatChanged() {
         cleanupStale();
         dropStaleNote();
     }
-    renderList();
+    renderList(); // also (re)mounts the quick bar if a theme rebuilt the input area
     renderInfo();
     syncNoteUI(true);
     updateGenUI();
@@ -1135,28 +1165,11 @@ function buildPanel() {
     }
 
     // 💬 note box
-    const noteTa = q('.rv-note-ta');
-    const fitNote = () => {
-        noteTa.style.height = 'auto';
-        noteTa.style.height = `${Math.min(noteTa.scrollHeight + 2, 168)}px`;
-    };
+    bindNoteBox(panel);
     q('.rv-note-btn').addEventListener('click', () => {
         noteOpen = !noteOpen;
-        syncNoteUI(true);
-        if (noteOpen) fitNote();
-    });
-    noteTa.addEventListener('input', () => {
-        if (!vault()) return;
-        writeNote({ text: noteTa.value });
-        fitNote();
-    });
-    q('.rv-note-keep').addEventListener('change', (e) => {
-        if (!vault()) { e.target.checked = false; return; }
-        writeNote({ keep: e.target.checked });
-    });
-    q('.rv-note-clear').addEventListener('click', () => {
-        clearNote();
-        fitNote();
+        syncNoteUI();
+        if (noteOpen) fitNote(q('.rv-note-ta'));
     });
 
     // "本轮" line
@@ -1560,40 +1573,73 @@ function makeResizable(panel, handle) {
 
 function syncToggles() {
     const panel = document.getElementById(PANEL_ID);
-    if (!panel) return;
+    if (!panel) { syncBar(); return; }
     const s = settings();
     for (const t of panel.querySelectorAll('.rv-toggle[data-key]')) {
         t.classList.toggle('rv-on', !!s[t.dataset.key]?.enabled);
     }
     panel.classList.toggle('rv-off', !s.enabled);
     panel.querySelector('.rv-off-note').classList.toggle('rv-hidden', !!s.enabled);
+    syncBar();
 }
 
-/** @param {boolean} [fillText] also rewrite the textarea (skip while the user is typing in it) */
+function fitNote(ta) {
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(ta.scrollHeight + 2, 168)}px`;
+}
+
+/** The note box exists twice (panel and quick bar): one set of handlers, one shared note. */
+function bindNoteBox(root) {
+    const ta = root.querySelector('.rv-note-ta');
+    ta.addEventListener('input', () => {
+        if (!vault()) return;
+        writeNote({ text: ta.value });
+        fitNote(ta);
+    });
+    root.querySelector('.rv-note-keep').addEventListener('change', (e) => {
+        if (!vault()) { e.target.checked = false; return; }
+        writeNote({ keep: e.target.checked });
+    });
+    root.querySelector('.rv-note-clear').addEventListener('click', () => {
+        clearNote();
+        fitNote(ta);
+    });
+}
+
+/** Paints the shared note into the panel and the quick bar. A textarea being typed in is left alone
+ *  unless fillText (e.g. after × or an automatic clear). */
 function syncNoteUI(fillText = false) {
-    const panel = document.getElementById(PANEL_ID);
-    if (!panel) return;
     const v = vault();
     const n = v?.note && noteFresh(v.note) ? v.note : null;
     const text = String(n?.text ?? '');
     const has = !!text.trim();
-    const btn = panel.querySelector('.rv-note-btn');
-    btn.classList.toggle('rv-on', has);
-    btn.setAttribute('aria-expanded', String(noteOpen));
-    panel.querySelector('.rv-note-left').textContent = has && n.keep ? ` ${n.left}` : '';
-    panel.querySelector('.rv-notebox').classList.toggle('rv-hidden', !noteOpen);
-    const ta = panel.querySelector('.rv-note-ta');
-    ta.disabled = !v;
-    if (fillText && ta.value !== text) ta.value = text;
-    panel.querySelector('.rv-note-keep').checked = !!n?.keep;
-    panel.querySelector('.rv-note-hint').textContent = !v
-        ? '先打开一个聊天'
-        : n?.keep
-            ? `保持：本楼还剩 ${n.left} 次`
-            : `保持：关 · 生效一次即清空`;
+    const roots = [[document.getElementById(PANEL_ID), noteOpen], [document.getElementById(BAR_ID), barPop === 'note']];
+    for (const [root, open] of roots) {
+        if (!root) continue;
+        const btn = root.querySelector('.rv-note-btn');
+        btn.classList.toggle('rv-on', has);
+        btn.setAttribute('aria-expanded', String(open));
+        root.querySelector('.rv-note-left').textContent = has && n.keep ? ` ${n.left}` : '';
+        const box = root.querySelector('.rv-notebox');
+        if (root.id === PANEL_ID) box.classList.toggle('rv-hidden', !open);
+        else box.classList.toggle('is-open', open);
+        const ta = root.querySelector('.rv-note-ta');
+        ta.disabled = !v;
+        if (ta.value !== text && (fillText || ta !== document.activeElement)) {
+            ta.value = text;
+            if (open) fitNote(ta);
+        }
+        root.querySelector('.rv-note-keep').checked = !!n?.keep;
+        root.querySelector('.rv-note-hint').textContent = !v
+            ? '先打开一个聊天'
+            : n?.keep
+                ? `保持：本楼还剩 ${n.left} 次`
+                : `保持：关 · 生效一次即清空`;
+    }
 }
 
 function renderInfo() {
+    renderBarPv();
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
     const info = panel.querySelector('.rv-info');
@@ -1620,6 +1666,21 @@ function renderInfo() {
     if (revealOpen) wrap.querySelector('.rv-reveal').textContent = lastRoll.text || '（本轮只有参数覆盖，没有注入文本）';
 }
 
+/** One-line summary of the injection that was just sent. */
+function lastRollBits(reveal) {
+    if (!lastRoll) return '';
+    const bits = [];
+    if (lastRoll.antiCount) bits.push(`防重 ${lastRoll.antiCount} 条`);
+    if (lastRoll.cards.length) {
+        bits.push(lastRoll.secret && !reveal
+            ? `🎲 ${lastRoll.cards.length} 张（保密）`
+            : `🎲 ${lastRoll.cards.map(c => c.split('：')[1]?.split('（')[0] ?? c).join(' / ')}`);
+    }
+    if (lastRoll.note) bits.push('💬意见');
+    if (lastRoll.override) bits.push('⚡覆盖');
+    return bits.join(' · ') || '无注入';
+}
+
 function renderPips(list, idx) {
     const box = $p('.rv-pips');
     const MAX = 11;
@@ -1640,6 +1701,7 @@ function renderPips(list, idx) {
 }
 
 function renderList({ keepDrawer = false } = {}) {
+    syncBar();
     const panel = document.getElementById(PANEL_ID);
     if (!panel || panel.classList.contains('rv-closed')) return;
     if (!keepDrawer && drawerOpen) setDrawerOpen(false, false);
@@ -1707,10 +1769,11 @@ function renderList({ keepDrawer = false } = {}) {
 
 function updateGenUI() {
     const panel = document.getElementById(PANEL_ID);
-    if (!panel) return;
+    if (!panel) { syncBar(); return; }
     const gen = isGeneratingNow();
     panel.classList.toggle('rv-generating', gen);
     panel.querySelector('.rv-live').classList.toggle('rv-hidden', !gen);
+    syncBar();
 }
 
 /** Shows the settings page inside the panel by borrowing the shared form; puts it back on close. */
@@ -1773,7 +1836,7 @@ function togglePanel(force) {
         setDrawerOpen(false, false);
         if (panel.classList.contains('rv-settings-mode')) setSettingsView(false);
     }
-    updateFab();
+    updateFab(); // also syncs the quick bar
 }
 
 function buildFab() {
@@ -1790,7 +1853,131 @@ function updateFab() {
     const fab = document.getElementById(FAB_ID);
     if (!fab) return;
     const minimized = document.getElementById(PILL_ID)?.classList.contains('open');
-    fab.classList.toggle('rv-hidden', !!minimized);
+    fab.classList.toggle('rv-hidden', !!minimized || !settings().showFab);
+    syncBar();
+}
+
+// ---------- quick bar above the chat input (narrow single line for phones)
+
+function buildBar() {
+    if (document.getElementById(BAR_ID)) return;
+    const send = document.getElementById('send_form');
+    if (!send?.parentElement) return;
+    const bar = el('div');
+    bar.id = BAR_ID;
+    bar.innerHTML = `
+    <div class="rv-notebox rv-bar-pop">
+        <textarea class="rv-note-ta" rows="2" placeholder="场外意见 / 纠错，下次 swipe 或重roll 时发给 AI。例：张三的儿子叫张四，不叫李四。"></textarea>
+        <div class="rv-note-row">
+            <label class="rv-sw" title="保持：本楼最多生效 ${NOTE_KEEP} 次"><input type="checkbox" class="rv-note-keep" aria-label="保持"><i></i></label>
+            <span class="rv-note-hint"></span>
+            <button type="button" class="rv-sq rv-note-clear" title="清空意见" aria-label="清空意见">${ICON.close}</button>
+        </div>
+    </div>
+    <div class="rv-bpv rv-bar-pop">
+        <div class="rv-bpv-hd">
+            <span class="rv-bpv-title"></span>
+            <button type="button" class="rv-bc rv-bpv-roll" title="再试拼一次（重抽骰子，不记入历史）">↺ 重抽</button>
+            <button type="button" class="rv-bc rv-bpv-switch"></button>
+        </div>
+        <div class="rv-bpv-meta"></div>
+        <pre class="rv-bpv-out"></pre>
+    </div>
+    <div class="rv-bar-row">
+        <button type="button" class="rv-bc rv-bc-vault" title="打开 / 关闭回复储存库"><i class="rv-dot"></i>📦<b class="rv-bc-count">0</b></button>
+        <button type="button" class="rv-bc" data-key="anti">防重</button>
+        <button type="button" class="rv-bc" data-key="dice" title="灵感卡走向">🎲</button>
+        <button type="button" class="rv-bc" data-key="override" title="划卡单次覆盖">⚡</button>
+        <button type="button" class="rv-bc rv-note-btn" title="场外意见 / 纠错">💬意见<b class="rv-note-left"></b></button>
+        <button type="button" class="rv-bc rv-bc-pv" title="本轮注入 / 试拼下一轮">👀</button>
+        <button type="button" class="rv-bc rv-bc-off" title="点一下开启">⏸ 储存库已关 · 开启</button>
+    </div>`;
+    send.parentElement.insertBefore(bar, send);
+    const q = sel => bar.querySelector(sel);
+
+    q('.rv-bc-vault').addEventListener('click', () => {
+        const pill = document.getElementById(PILL_ID);
+        if (pill?.classList.contains('open')) setMinimized(false);
+        togglePanel();
+    });
+    for (const t of bar.querySelectorAll('.rv-bc[data-key]')) {
+        t.addEventListener('click', () => {
+            const s = settings();
+            s[t.dataset.key].enabled = !s[t.dataset.key].enabled;
+            saveSettings();
+            syncToggles();
+            syncSettingsForm();
+            renderBarPv();
+        });
+    }
+    q('.rv-bc-off').addEventListener('click', () => {
+        settings().enabled = true;
+        saveSettings();
+        onMasterSwitch();
+        syncSettingsForm();
+    });
+    const setPop = (pop) => {
+        barPop = pop;
+        syncNoteUI();
+        renderBarPv();
+        syncBar();
+        if (pop === 'note') fitNote(q('.rv-note-ta'));
+    };
+    q('.rv-note-btn').addEventListener('click', () => setPop(barPop === 'note' ? null : 'note'));
+    q('.rv-bc-pv').addEventListener('click', () => {
+        if (barPop === 'pv') return setPop(null);
+        barPvMode = lastRoll ? 'last' : 'next';
+        setPop('pv');
+    });
+    q('.rv-bpv-switch').addEventListener('click', () => {
+        barPvMode = barPvMode === 'last' ? 'next' : 'last';
+        renderBarPv();
+    });
+    q('.rv-bpv-roll').addEventListener('click', () => renderBarPv());
+    bindNoteBox(bar);
+    syncNoteUI(true);
+}
+
+function syncBar() {
+    const s = settings();
+    if (s.showBar) buildBar();
+    const bar = document.getElementById(BAR_ID);
+    if (!bar) return;
+    bar.classList.toggle('rv-bar-hidden', !s.showBar);
+    if (!s.showBar || !s.enabled) barPop = null;
+    bar.classList.toggle('rv-off', !s.enabled);
+    bar.classList.toggle('is-gen', isGeneratingNow());
+    for (const t of bar.querySelectorAll('.rv-bc[data-key]')) t.classList.toggle('rv-on', !!s[t.dataset.key]?.enabled);
+    const panel = document.getElementById(PANEL_ID);
+    bar.querySelector('.rv-bc-vault').classList.toggle('rv-on', !!panel && !panel.classList.contains('rv-closed'));
+    bar.querySelector('.rv-bc-count').textContent = String(sortedEntries().length);
+    bar.querySelector('.rv-notebox').classList.toggle('is-open', barPop === 'note');
+    bar.querySelector('.rv-bpv').classList.toggle('is-open', barPop === 'pv');
+    bar.querySelector('.rv-bc-pv').classList.toggle('rv-on', barPop === 'pv');
+}
+
+/** 👀 box: the injection just sent (secret cards revealed), or a dry run of the next swipe. */
+function renderBarPv() {
+    const bar = document.getElementById(BAR_ID);
+    if (!bar || barPop !== 'pv') return;
+    const next = barPvMode === 'next';
+    bar.querySelector('.rv-bpv-title').textContent = next ? '试拼下一轮（不会发送、不记历史）' : '本轮已发送';
+    bar.querySelector('.rv-bpv-switch').textContent = next ? '‹ 本轮' : '试拼下一轮 ›';
+    bar.querySelector('.rv-bpv-roll').classList.toggle('rv-hidden', !next);
+    const meta = bar.querySelector('.rv-bpv-meta');
+    const out = bar.querySelector('.rv-bpv-out');
+    if (next) {
+        const { tags, text } = buildInjectPreview();
+        meta.textContent = tags.map(t => t[0]).join(' · ');
+        out.textContent = text || '（当前没有启用任何注入项）';
+    } else if (lastRoll) {
+        meta.textContent = lastRollBits(true);
+        out.textContent = lastRoll.text || '（本轮只有参数覆盖，没有注入文本）';
+    } else {
+        meta.textContent = '';
+        out.textContent = '本轮还没有注入。swipe / 重roll 之后，这里显示刚发出的内容。';
+    }
+    out.scrollTop = 0;
 }
 
 function buildWandItem() {
@@ -1867,6 +2054,9 @@ function buildSettings() {
 
         <section class="rv-sec" data-sec="general">
             ${swRow('启用插件（总开关）', 'enabled', '关闭后不存库、不注入、不覆盖，已有储存照常可读')}
+            <div class="rv-sec-hd">入口</div>
+            ${swRow('输入框上方显示快捷条', 'showBar', '一行小胶囊：📦 储存库 · 开关 · 💬意见 · 👀预览')}
+            ${swRow('显示悬浮按钮', 'showFab', '关掉后可从快捷条 📦、魔杖菜单或 /rv 打开')}
             <div class="rv-sec-hd">储存库</div>
             ${swRow('swipe / 重roll 时自动储存', 'autoStore')}
             <div class="rv-row">
@@ -2020,6 +2210,7 @@ function buildSettings() {
             setPath(settings(), path, value);
             saveSettings();
             if (path === 'enabled') onMasterSwitch();
+            if (path === 'showFab') updateFab();
             if (path === 'anti.regex') runPreviews();
             syncToggles();
         });
@@ -2494,6 +2685,7 @@ function registerCommand() {
 
     buildPanel();
     buildFab();
+    buildBar();
     buildWandItem();
     buildSettings();
     registerCommand();
