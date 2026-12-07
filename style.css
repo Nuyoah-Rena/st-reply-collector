@@ -1570,10 +1570,11 @@
     position: absolute;
     left: 33%;
     top: 50%;
-    width: 220px;
-    height: 220px;
-    margin-left: -110px;
-    margin-top: -110px;
+    width: 120%; /* 跟胶囊宽度走：半径 60% 永远大于 33%，宽屏也包得住最左圆弧 */
+    height: auto;
+    aspect-ratio: 1;
+    margin: 0;
+    transform: translate(-50%, -50%);
     background: conic-gradient(
         from 0deg, transparent 0deg, transparent 216deg,
         var(--rv-b-c1) 252deg, var(--rv-b-core) 278deg,
@@ -1612,7 +1613,7 @@
     filter: blur(2.4px);
     offset-path: inset(0 round 999px);
     offset-rotate: auto;
-    animation: rv-train 2.4s linear infinite paused;
+    animation: none; /* 只在 .is-gen 时挂上动画：iOS Safari 上 paused→running 可能不唤醒 */
     will-change: offset-distance;
 }
 #reply-vault-bar .rv-bo-rim {
@@ -1644,7 +1645,7 @@
     );
     offset-path: inset(0 round 999px);
     offset-rotate: auto;
-    animation: rv-train 2.4s linear infinite paused;
+    animation: none; /* 只在 .is-gen 时挂上动画：iOS Safari 上 paused→running 可能不唤醒 */
     will-change: offset-distance;
 }
 
@@ -1653,12 +1654,12 @@
 #reply-vault-bar.is-gen .rv-beam-static { opacity: 0; }
 #reply-vault-bar.is-gen .rv-beam-orbit  { opacity: 1; }
 #reply-vault-bar.is-gen .rv-bo-aura,
-#reply-vault-bar.is-gen .rv-bo-line     { animation-play-state: running; }
+#reply-vault-bar.is-gen .rv-bo-line     { animation: rv-train 2.4s linear infinite; }
 
 #reply-vault-bar.rv-off .rv-beam-static,
 #reply-vault-bar.rv-off .rv-beam-orbit  { opacity: 0; }
 #reply-vault-bar.rv-off .rv-bo-aura,
-#reply-vault-bar.rv-off .rv-bo-line     { animation-play-state: paused; }
+#reply-vault-bar.rv-off .rv-bo-line     { animation: none; }
 
 /* ===== 胶囊主体（不设 z-index / backdrop-filter，保证流光夹在底色与按钮之间） ===== */
 #reply-vault-bar .rv-bar-row {
