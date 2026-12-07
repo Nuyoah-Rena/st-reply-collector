@@ -105,7 +105,7 @@ function defaults() {
         showFab: true, // floating box button
         autoStore: true,
         maxPerChat: 15,
-        inject: { depth: 0, role: 'system' },
+        inject: { depth: 1, role: 'user' }, // many relays reject a system message inside the chat history
         anti: {
             enabled: true,
             maxItems: 3,
@@ -171,6 +171,10 @@ function settings() {
     if (!s.capV2) { // 2.5: default cap 50 -> 15 (keeps the vault, and the chat file, small)
         if (Number(s.maxPerChat) === 50) s.maxPerChat = 15;
         s.capV2 = true;
+    }
+    if (!s.injectV2) { // 2.7: old default (system, depth 0) -> user, depth 1
+        if (s.inject.role === 'system' && Number(s.inject.depth) === 0) s.inject = { depth: 1, role: 'user' };
+        s.injectV2 = true;
     }
     return s;
 }
@@ -561,6 +565,17 @@ ${String(text).trim()}
 
 // ------------------------------------------------------------------ injection & override
 
+/** One outer tag around everything the plugin injects: with the user role, a strict model must not take it
+ *  for the user's in-story input, nor let it override the preset's output format. */
+function wrapInjection(text) {
+    if (!text) return '';
+    return `<场外附加指令｜非剧情正文>
+以下为场外附加参考，不是故事内用户的输入，也不改变既有输出格式（思考、正文等标签照常按原格式输出），勿在正文中提及。
+
+${text}
+</场外附加指令｜非剧情正文>`;
+}
+
 function clearInjection() {
     ctx().setExtensionPrompt(INJECT_KEY, '', IN_CHAT, 0);
 }
@@ -568,7 +583,7 @@ function clearInjection() {
 function setInjection(text) {
     const inj = settings().inject;
     const depth = Math.max(0, Math.min(10, Number(inj.depth) || 0));
-    const role = ROLES[inj.role] ?? ROLES.system;
+    const role = ROLES[inj.role] ?? ROLES.user;
     ctx().setExtensionPrompt(INJECT_KEY, text, IN_CHAT, depth, false, role);
 }
 
@@ -718,10 +733,10 @@ function buildInjectPreview() {
     }
 
     const depth = Math.max(0, Math.min(10, Number(s.inject.depth) || 0));
-    const role = ROLES[s.inject.role] !== undefined ? s.inject.role : 'system';
+    const role = ROLES[s.inject.role] !== undefined ? s.inject.role : 'user';
     tags.push([`深度 ${depth} · ${role}`]);
 
-    let text = parts.join('\n\n');
+    let text = wrapInjection(parts.join('\n\n'));
     const o = s.override;
     if (o.enabled) {
         const lines = [];
@@ -803,7 +818,7 @@ function onGenerationStarted(type, _options, dryRun) {
     const override = isReroll && s.override.enabled;
     pendingOverride = override;
 
-    const text = parts.join('\n\n');
+    const text = wrapInjection(parts.join('\n\n'));
     if (text) setInjection(text);
 
     if (text || override) {
@@ -2081,10 +2096,10 @@ function buildSettings() {
                 </div>
             </div>
             <div class="rv-row">
-                <div class="rv-row-lbl">注入角色</div>
+                <div class="rv-row-lbl">注入角色<small>默认 user；不少中转站不接受聊天记录中间的 system 消息</small></div>
                 <div class="rv-seg" data-seg="inject.role">
-                    <button type="button" data-v="system">system</button>
                     <button type="button" data-v="user">user</button>
+                    <button type="button" data-v="system">system</button>
                 </div>
             </div>
         </section>
