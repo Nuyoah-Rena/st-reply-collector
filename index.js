@@ -208,7 +208,9 @@ function lastBotMessage() {
 function anchorOf(mesId) {
     const prev = chatArr()[mesId - 1];
     if (!prev) return 'root';
-    return `${prev.send_date ?? ''}|${prev.is_user ? 1 : 0}|${prev.name ?? ''}`;
+    const raw = String(prev.mes ?? '').trim();
+    const sig = `${raw.length}:${raw.slice(0, 32)}~${raw.slice(-32)}`;
+    return `${prev.send_date ?? ''}|${prev.is_user ? 1 : 0}|${prev.name ?? ''}|${sig}`;
 }
 
 /** mesId of the AI floor in play: the last AI reply, or the slot right after a trailing user message
@@ -216,6 +218,21 @@ function anchorOf(mesId) {
 function floorMesId() {
     const last = lastBotMessage();
     return last ? last.mesId : chatArr().length;
+}
+
+/** Live object reference of the message right above the current AI floor (like WeakMap: never collides). */
+function floorRef() {
+    return chatArr()[floorMesId() - 1] ?? null;
+}
+
+/** Clears lastRoll automatically if the floor changed or was deleted. */
+function freshLastRoll() {
+    if (!lastRoll) return null;
+    if (lastRoll.ref !== floorRef() || lastRoll.anchor !== anchorOf(floorMesId())) {
+        lastRoll = null;
+        revealOpen = false;
+    }
+    return lastRoll;
 }
 
 function stopButtonVisible() {
@@ -422,7 +439,7 @@ function buildAntiBlock(mesId, extraTexts = []) {
     // extraTexts (preview only): the replies a real swipe would store first, newest first
     const texts = [...extraTexts];
     for (const e of v?.entries ?? []) { // entries are stored newest first: branch N, N-1 … 1
-        if (e.anchor === anchor) texts.push(e.text); // same floor only (no cross-floor pins)
+        if (e.anchor === anchor && e.mesId === mesId) texts.push(e.text); // same floor only (no cross-floor pins)
     }
     for (const t of texts) {
         const sum = extractSummary(t);
@@ -821,7 +838,7 @@ function onGenerationStarted(type, _options, dryRun) {
     if (text) setInjection(text);
 
     if (text || override) {
-        lastRoll = { cards, antiCount, note, override, text, secret: !!s.dice.secret, time: Date.now() };
+        lastRoll = { cards, antiCount, note, override, text, secret: !!s.dice.secret, time: Date.now(), ref: floorRef(), anchor: anchorOf(floorMesId()) };
         revealOpen = false;
     } else {
         lastRoll = null;
@@ -855,6 +872,8 @@ function onMessageReceived() {
     if (!settings().enabled) return;
     cleanupStale();
     dropStaleNote();
+    freshLastRoll();
+    renderInfo();
 }
 
 function onMessageDeleted() {
@@ -862,7 +881,9 @@ function onMessageDeleted() {
         cleanupStale();
         dropStaleNote();
     }
+    freshLastRoll();
     renderList();
+    renderInfo();
 }
 
 function onChatChanged() {
@@ -1146,9 +1167,12 @@ function buildPanel() {
         if (!n) return toastr.info('没有未钉住的条目。');
         if (!confirm(`清空本聊天 ${n} 条未钉住的储存？`)) return;
         v.entries = v.entries.filter(e => e.pinned);
+        lastRoll = null;
+        revealOpen = false;
         saveVault();
         curId = null;
         renderList();
+        renderInfo();
     });
     q('.rv-off-note').addEventListener('click', () => setSettingsView(true, 'general'));
     q('.rv-gear').addEventListener('click', () => setSettingsView(!panel.classList.contains('rv-settings-mode')));
@@ -1595,6 +1619,7 @@ function syncNoteUI(fillText = false) {
 }
 
 function renderInfo() {
+    freshLastRoll();
     renderBarPv();
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
@@ -1624,7 +1649,7 @@ function renderInfo() {
 
 /** One-line summary of the injection that was just sent. */
 function lastRollBits(reveal) {
-    if (!lastRoll) return '';
+    if (!freshLastRoll()) return '';
     const bits = [];
     if (lastRoll.antiCount) bits.push(`防重 ${lastRoll.antiCount} 条`);
     if (lastRoll.cards.length) {
@@ -1803,9 +1828,10 @@ function buildBar() {
     </div>
     <div class="rv-bpv rv-bar-pop">
         <div class="rv-bpv-hd">
+            <button type="button" class="rv-bc rv-bpv-tab" data-m="next">将发送</button>
+            <button type="button" class="rv-bc rv-bpv-tab" data-m="last">刚发出</button>
             <span class="rv-bpv-title"></span>
             <button type="button" class="rv-bc rv-bpv-roll" title="再试拼一次（重抽骰子，不记入历史）">↺ 重抽</button>
-            <button type="button" class="rv-bc rv-bpv-switch"></button>
         </div>
         <div class="rv-bpv-meta"></div>
         <pre class="rv-bpv-out"></pre>
@@ -1859,15 +1885,18 @@ function buildBar() {
         if (pop === 'note') fitNote(q('.rv-note-ta'));
     };
     q('.rv-note-btn').addEventListener('click', () => setPop(barPop === 'note' ? null : 'note'));
-    q('.rv-bc-pv').addEventListener('click', () => {
+q('.rv-bc-pv').addEventListener('click', () => {
         if (barPop === 'pv') return setPop(null);
-        barPvMode = lastRoll ? 'last' : 'next';
+        barPvMode = freshLastRoll() ? 'last' : 'next';
         setPop('pv');
     });
-    q('.rv-bpv-switch').addEventListener('click', () => {
-        barPvMode = barPvMode === 'last' ? 'next' : 'last';
-        renderBarPv();
-    });
+    for (const b of bar.querySelectorAll('.rv-bpv-tab')) {
+        b.addEventListener('click', () => {
+            barPvMode = b.dataset.m;
+            renderBarPv();
+        });
+    }
+
     q('.rv-bpv-roll').addEventListener('click', () => renderBarPv());
     bindNoteBox(bar);
     syncNoteUI(true);
@@ -1895,9 +1924,10 @@ function syncBar() {
 function renderBarPv() {
     const bar = document.getElementById(BAR_ID);
     if (!bar || barPop !== 'pv') return;
+    const roll = freshLastRoll();
     const next = barPvMode === 'next';
-    bar.querySelector('.rv-bpv-title').textContent = next ? '试拼下一轮（不会发送、不记历史）' : '本轮已发送';
-    bar.querySelector('.rv-bpv-switch').textContent = next ? '‹ 本轮' : '试拼下一轮 ›';
+    for (const b of bar.querySelectorAll('.rv-bpv-tab')) b.classList.toggle('rv-on', b.dataset.m === barPvMode);
+    bar.querySelector('.rv-bpv-title').textContent = next ? '试拼（不发送）' : (roll ? '本楼刚发出' : '本楼暂无');
     bar.querySelector('.rv-bpv-roll').classList.toggle('rv-hidden', !next);
     const meta = bar.querySelector('.rv-bpv-meta');
     const out = bar.querySelector('.rv-bpv-out');
@@ -1905,12 +1935,12 @@ function renderBarPv() {
         const { tags, text } = buildInjectPreview();
         meta.textContent = tags.map(t => t[0]).join(' · ');
         out.textContent = text || '（当前没有启用任何注入项）';
-    } else if (lastRoll) {
+    } else if (roll) {
         meta.textContent = lastRollBits(true);
-        out.textContent = lastRoll.text || '（本轮只有参数覆盖，没有注入文本）';
+        out.textContent = roll.text || '（本轮只有参数覆盖，没有注入文本）';
     } else {
         meta.textContent = '';
-        out.textContent = '本轮还没有注入。swipe / 重roll 之后，这里显示刚发出的内容。';
+        out.textContent = '本楼层还没有划卡 / 重roll 过。点左上「将发送」可试拼下一轮提示词。';
     }
     out.scrollTop = 0;
 }
@@ -2649,6 +2679,14 @@ function registerCommand() {
     };
     document.addEventListener('visibilitychange', resync);
     window.addEventListener('pageshow', resync);
+document.addEventListener('pointerdown', (e) => {
+        if (!barPop) return;
+        const bar = document.getElementById(BAR_ID);
+        if (bar && bar.contains(e.target)) return;
+        barPop = null;
+        syncNoteUI();
+        syncBar();
+    });
     window.addEventListener('resize', () => {
         const panel = document.getElementById(PANEL_ID);
         if (panel && !panel.classList.contains('rv-closed')) applyGeometry(panel, currentGeometry(panel));
